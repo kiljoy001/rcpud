@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"strings"
 	"time"
@@ -49,6 +50,48 @@ func (f *execRequestFile) Write(fid uint64, offset uint64, data []byte) (uint32,
 	}
 
 	return uint32(len(data)), nil
+}
+
+// execWaitFile represents /srv/exec/wait - it blocks until an ID is finished.
+type execWaitFile struct {
+	*fs.BaseFile
+	mgr *SmartExecManager
+}
+
+func newExecWaitFile(uid, gid string, mgr *SmartExecManager) *execWaitFile {
+	return &execWaitFile{
+		BaseFile: fs.NewBaseFile(&proto.Stat{
+			Name:  "wait",
+			Uid:   uid,
+			Gid:   gid,
+			Mode:  0444, // Read-only
+			Muid:  uid,
+			Mtime: uint32(time.Now().Unix()),
+			Atime: uint32(time.Now().Unix()),
+			Qid:   proto.Qid{Qtype: 0, Vers: 0, Uid: 3},
+		}),
+		mgr: mgr,
+	}
+}
+
+func (f *execWaitFile) Read(fid uint64, offset uint64, count uint64) ([]byte, error) {
+	// We expect the client to have written the ID to some context or we use the last one.
+	// For the dispatcher stub, we'll just have it wait for the most recent submission
+	// tied to this session.
+	if f.mgr == nil {
+		return nil, fmt.Errorf("no manager")
+	}
+
+	exitCode, err := f.mgr.WaitForLast()
+	if err != nil {
+		return nil, err
+	}
+
+	res := []byte(fmt.Sprintf("%d", exitCode))
+	if offset >= uint64(len(res)) {
+		return nil, io.EOF
+	}
+	return res[offset:], nil
 }
 
 func (f *execRequestFile) Close(fid uint64) error { return nil }

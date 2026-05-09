@@ -67,6 +67,21 @@ func NewSmartExecManager(cl *client.Client) *SmartExecManager {
 	}
 }
 
+// WaitForLast blocks until the most recently submitted execution finishes.
+func (m *SmartExecManager) WaitForLast() (int, error) {
+	m.mu.Lock()
+	id := fmt.Sprintf("%d", m.lastID)
+	ex, ok := m.execs[id]
+	m.mu.Unlock()
+
+	if !ok {
+		return -1, fmt.Errorf("no execution found")
+	}
+
+	<-ex.done
+	return ex.ExitCode, nil
+}
+
 // Submit captures a new execution request and starts the lifecycle goroutine.
 func (m *SmartExecManager) Submit(path string, args []string) string {
 	m.mu.Lock()

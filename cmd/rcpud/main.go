@@ -137,10 +137,22 @@ func handleDispatch(args []string) {
 			log.Fatalf("dispatch: no NAMESPACE defined (ensure rcpud is running the shell)")
 		}
 		reqPath := filepath.Join(nsDir, "srv", "exec", "request")
+		waitPath := filepath.Join(nsDir, "srv", "exec", "wait")
+
 		data := strings.Join(cmdArgs, "\x00")
 		if err := os.WriteFile(reqPath, []byte(data), 0600); err != nil {
 			log.Fatalf("dispatch: failed to write to %s: %v", reqPath, err)
 		}
+
+		// BLOCK until the remote execution finishes
+		statusData, err := os.ReadFile(waitPath)
+		if err != nil {
+			log.Fatalf("dispatch: failed to read from %s: %v", waitPath, err)
+		}
+		var exitCode int
+		fmt.Sscanf(string(statusData), "%d", &exitCode)
+		os.Exit(exitCode)
+
 	case BinElf:
 		fmt.Printf("DISPATCH: %s (as %s) is a Linux ELF binary -> EXEC NATIVELY\n", path, argv0)
 		err := syscall.Exec(path, cmdArgs, os.Environ())
@@ -386,6 +398,7 @@ func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager, l
 	srvDir := fs.NewStaticDir(nsFS.NewStat("srv", user, user, 0755|proto.DMDIR))
 	execDir := fs.NewStaticDir(nsFS.NewStat("exec", user, user, 0755|proto.DMDIR))
 	execDir.AddChild(newExecRequestFile(user, user, execMgr))
+	execDir.AddChild(newExecWaitFile(user, user, execMgr))
 	srvDir.AddChild(execDir)
 	nsRoot.AddChild(srvDir)
 
