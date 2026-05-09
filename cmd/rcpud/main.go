@@ -152,8 +152,11 @@ func handleDispatch(args []string) {
 	}
 }
 
+var globalLogMgr *LogManager
+
 // run is extracted from main so tests can exercise the full setup without log.Fatal.
 func run(listenAddr string, mounts []mountSpec) error {
+	globalLogMgr = NewLogManager()
 	log.Printf("rcpud/%s starting", buildInfo)
 	if drawsrvAddr != "" {
 		log.Printf("drawsrv framebuffer at %s", drawsrvAddr)
@@ -294,7 +297,7 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 	execMgr := NewSmartExecManager(cl)
 
 	// Build local namespace with virtual dev/cons proxy
-	nsFS, nsRoot := setupNamespace(cl, authedUser, execMgr)
+	nsFS, nsRoot := setupNamespace(cl, authedUser, execMgr, globalLogMgr)
 
 	// Watch mnt/cpunote/data for Delete (interrupt) notes
 	noteCh := watchInterrupts(cl)
@@ -371,8 +374,13 @@ func launchShell(authedUser, hname, shellPath string, clientEnv map[string]strin
 	runShellDirect(getConsFile(nsRoot), noteCh, authedUser, hname, shellPath, clientEnv, nsDir)
 }
 
-func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager) (*fs.FS, *fs.StaticDir) {
+func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager, logMgr *LogManager) (*fs.FS, *fs.StaticDir) {
 	nsFS, nsRoot := fs.NewFS(user, user, 0755)
+
+	// Add /log virtual file
+	if logMgr != nil {
+		nsRoot.AddChild(newLogFile(user, user, logMgr))
+	}
 
 	// Add /srv/exec/request virtual file for the Smart Dispatcher
 	srvDir := fs.NewStaticDir(nsFS.NewStat("srv", user, user, 0755|proto.DMDIR))
