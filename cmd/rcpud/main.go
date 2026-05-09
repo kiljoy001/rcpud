@@ -87,6 +87,7 @@ func (s *stdioConn) SetWriteDeadline(t time.Time) error { return nil }
 
 var stripANSI bool
 var drawsrvAddr string
+var dispatchMode bool
 
 func main() {
 	listenAddr := flag.String("l", "", "Listen address. If empty, use stdio.")
@@ -94,8 +95,55 @@ func main() {
 	flag.BoolVar(&stripANSI, "no-strip", false, "Disable ANSI escape stripping (show raw codes)")
 	flag.StringVar(&drawsrvAddr, "drawsrv", "", "drawsrv TCP address (e.g. :17029) for framebuffer export")
 	flag.Var(&mountFlags, "mount", "Directory to serve: path or name=path (repeatable)")
+	flag.BoolVar(&dispatchMode, "dispatch", false, "Run in smart execution dispatcher mode")
 	flag.Parse()
 
+	if dispatchMode {
+		handleDispatch(flag.Args())
+		return
+	}
+
+	if err := run(*listenAddr, mountFlags); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func handleDispatch(args []string) {
+	if len(args) < 1 {
+		log.Fatal("dispatch: missing binary path")
+	}
+	path := args[0]
+	typ, err := identifyBinary(path)
+	if err != nil {
+		log.Fatalf("dispatch: %v", err)
+	}
+
+	switch typ {
+	case BinPlan9:
+		fmt.Printf("DISPATCH: %s is a Plan 9 binary -> ROUTE TO CLIENT\n", path)
+		nsDir := os.Getenv("NAMESPACE")
+		if nsDir == "" {
+			log.Fatalf("dispatch: no NAMESPACE defined (ensure rcpud is running the shell)")
+		}
+		reqPath := filepath.Join(nsDir, "srv", "exec", "request")
+		data := strings.Join(args, "\x00")
+		if err := os.WriteFile(reqPath, []byte(data), 0600); err != nil {
+			log.Fatalf("dispatch: failed to write to %s: %v", reqPath, err)
+		}
+	case BinElf:
+		fmt.Printf("DISPATCH: %s is a Linux ELF binary -> EXEC NATIVELY\n", path)
+		// For now, we'll just exec it
+		err := syscall.Exec(path, args, os.Environ())
+		if err != nil {
+			log.Fatalf("dispatch native exec: %v", err)
+		}
+	default:
+		log.Fatalf("dispatch: unknown binary type for %s", path)
+	}
+}
+
+// run is extracted from main so tests can exercise the full setup without log.Fatal.
+func run(listenAddr string, mounts []mountSpec) error {
 	log.Printf("rcpud/%s starting", buildInfo)
 	if drawsrvAddr != "" {
 		log.Printf("drawsrv framebuffer at %s", drawsrvAddr)
@@ -117,23 +165,24 @@ func main() {
 		dom = "rentonsoftworks.coin"
 	}
 
-	if *listenAddr != "" {
-		ln, err := net.Listen("tcp", *listenAddr)
+	if listenAddr != "" {
+		ln, err := net.Listen("tcp", listenAddr)
 		if err != nil {
-			log.Fatal(err)
+			return fmt.Errorf("listen: %w", err)
 		}
-		log.Printf("Listening on %s", *listenAddr)
+		log.Printf("Listening on %s", listenAddr)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				log.Print(err)
 				continue
 			}
-			go func(c net.Conn) { handleRcpu(c, dom, mountFlags) }(conn)
+			go func(c net.Conn) { handleRcpu(c, dom, mounts) }(conn)
 		}
 	} else {
-		handleRcpu(&stdioConn{os.Stdin, os.Stdout}, dom, mountFlags)
+		handleRcpu(&stdioConn{os.Stdin, os.Stdout}, dom, mounts)
 	}
+	return nil
 }
 
 type mountsFlag []mountSpec
@@ -243,6 +292,9 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 		nsRoot.AddChild(newMountDir(m.Path, m.Name, authedUser, authedUser))
 	}
 
+	// Auto-mount plan9port if installed
+	addPlan9Port(nsRoot, authedUser)
+
 	// Start local 9P server (FUSE-accessible)
 	sockPath, ln, err := startUnix9PServerFunc(nsFS, authedUser)
 	if err != nil {
@@ -308,6 +360,14 @@ func launchShell(authedUser, hname, shellPath string, clientEnv map[string]strin
 
 func setupNamespace(cl *client.Client, user string) (*fs.FS, *fs.StaticDir) {
 	nsFS, nsRoot := fs.NewFS(user, user, 0755)
+
+	// Add /srv/exec/request virtual file for the Smart Dispatcher
+	srvDir := fs.NewStaticDir(nsFS.NewStat("srv", user, user, 0755|proto.DMDIR))
+	execDir := fs.NewStaticDir(nsFS.NewStat("exec", user, user, 0755|proto.DMDIR))
+	execDir.AddChild(newExecRequestFile(user, user))
+	srvDir.AddChild(execDir)
+	nsRoot.AddChild(srvDir)
+
 	if cstat, err := cl.Stat("dev/cons"); err == nil {
 		if cfile, err := cl.Open("dev/cons", proto.Ordwr); err == nil {
 			devDir := fs.NewStaticDir(nsFS.NewStat("dev", user, user, 0755|proto.DMDIR))

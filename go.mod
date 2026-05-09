@@ -7,7 +7,6 @@ replace github.com/kiljoy001/go-dp9ik => /home/scott/Repo/go-dp9ik
 require (
 	github.com/Plan9-Archive/libauth v0.0.0-20180917063427-d1ca9e94969d
 	github.com/knusbaum/go9p v1.18.0
-	github.com/veandco/go-sdl2 v0.4.40
 )
 
 require (

@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -139,4 +140,26 @@ func (f *mountFile) Close(fid uint64) error {
 		return file.Close()
 	}
 	return nil
+}
+
+// addPlan9Port auto-mounts the plan9port installation into the rcpud namespace.
+// Plan 9 tools (9c, 9l, rc, acme, etc.) become available in /usr/local/plan9/.
+// If plan9port is not installed at the standard path, this is a no-op.
+func addPlan9Port(root *fs.StaticDir, user string) {
+	plan9Dir := os.Getenv("PLAN9")
+	if plan9Dir == "" {
+		plan9Dir = "/usr/local/plan9"
+	}
+	if fi, err := os.Stat(plan9Dir); err != nil || !fi.IsDir() {
+		return
+	}
+	root.AddChild(newMountDir(plan9Dir, "plan9", user, user))
+	log.Printf("plan9port auto-mounted from %s at /plan9", plan9Dir)
+
+	// Also serve /usr/local/plan9/bin into the path for convenience
+	binDir := filepath.Join(plan9Dir, "bin")
+	if fi, err := os.Stat(binDir); err == nil && fi.IsDir() {
+		root.AddChild(newMountDir(binDir, "bin", user, user))
+		log.Printf("plan9port bin mounted at /bin")
+	}
 }

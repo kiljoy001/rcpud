@@ -29,10 +29,10 @@ func init() {
 
 // framebuffer from DRM or /dev/fb0
 type framebuffer struct {
-	data   []byte
+	data         []byte
 	w, h, stride int
-	mu     sync.RWMutex
-	fd     int
+	mu           sync.RWMutex
+	fd           int
 }
 
 func (f *framebuffer) Copy() []byte {
@@ -97,7 +97,7 @@ func openFB0Impl() Copyer {
 	}
 	var vi struct {
 		X, Y, Xv, Yv, Xo, Yo, Bpp uint32
-		_ [44]byte
+		_                         [44]byte
 	}
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x4600, uintptr(unsafe.Pointer(&vi))); e != 0 {
 		syscall.Close(fd)
@@ -123,8 +123,8 @@ func openFB0Impl() Copyer {
 // FBFile serves framebuffer pixels through 9P.
 type FBFile struct {
 	*fs.BaseFile
-	fb             Copyer
-	fbLen          uint64
+	fb    Copyer
+	fbLen uint64
 }
 
 func (f *FBFile) Open(fid uint64, omode proto.Mode) error {
