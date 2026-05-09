@@ -118,22 +118,32 @@ func handleDispatch(args []string) {
 		log.Fatalf("dispatch: %v", err)
 	}
 
+	// binfmt_misc with 'P' flag:
+	// args[0] = path/to/binary
+	// args[1] = original argv[0]
+	// args[2...] = original args[1...]
+	argv0 := path
+	cmdArgs := args
+	if len(args) > 1 {
+		argv0 = args[1]
+		cmdArgs = append([]string{argv0}, args[2:]...)
+	}
+
 	switch typ {
 	case BinPlan9:
-		fmt.Printf("DISPATCH: %s is a Plan 9 binary -> ROUTE TO CLIENT\n", path)
+		fmt.Printf("DISPATCH: %s (as %s) is a Plan 9 binary -> ROUTE TO CLIENT\n", path, argv0)
 		nsDir := os.Getenv("NAMESPACE")
 		if nsDir == "" {
 			log.Fatalf("dispatch: no NAMESPACE defined (ensure rcpud is running the shell)")
 		}
 		reqPath := filepath.Join(nsDir, "srv", "exec", "request")
-		data := strings.Join(args, "\x00")
+		data := strings.Join(cmdArgs, "\x00")
 		if err := os.WriteFile(reqPath, []byte(data), 0600); err != nil {
 			log.Fatalf("dispatch: failed to write to %s: %v", reqPath, err)
 		}
 	case BinElf:
-		fmt.Printf("DISPATCH: %s is a Linux ELF binary -> EXEC NATIVELY\n", path)
-		// For now, we'll just exec it
-		err := syscall.Exec(path, args, os.Environ())
+		fmt.Printf("DISPATCH: %s (as %s) is a Linux ELF binary -> EXEC NATIVELY\n", path, argv0)
+		err := syscall.Exec(path, cmdArgs, os.Environ())
 		if err != nil {
 			log.Fatalf("dispatch native exec: %v", err)
 		}
