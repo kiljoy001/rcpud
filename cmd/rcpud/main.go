@@ -290,8 +290,11 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 		return
 	}
 
+	// Initialize Smart Execution Manager
+	execMgr := NewSmartExecManager(cl)
+
 	// Build local namespace with virtual dev/cons proxy
-	nsFS, nsRoot := setupNamespace(cl, authedUser)
+	nsFS, nsRoot := setupNamespace(cl, authedUser, execMgr)
 
 	// Watch mnt/cpunote/data for Delete (interrupt) notes
 	noteCh := watchInterrupts(cl)
@@ -368,13 +371,13 @@ func launchShell(authedUser, hname, shellPath string, clientEnv map[string]strin
 	runShellDirect(getConsFile(nsRoot), noteCh, authedUser, hname, shellPath, clientEnv, nsDir)
 }
 
-func setupNamespace(cl *client.Client, user string) (*fs.FS, *fs.StaticDir) {
+func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager) (*fs.FS, *fs.StaticDir) {
 	nsFS, nsRoot := fs.NewFS(user, user, 0755)
 
 	// Add /srv/exec/request virtual file for the Smart Dispatcher
 	srvDir := fs.NewStaticDir(nsFS.NewStat("srv", user, user, 0755|proto.DMDIR))
 	execDir := fs.NewStaticDir(nsFS.NewStat("exec", user, user, 0755|proto.DMDIR))
-	execDir.AddChild(newExecRequestFile(user, user))
+	execDir.AddChild(newExecRequestFile(user, user, execMgr))
 	srvDir.AddChild(execDir)
 	nsRoot.AddChild(srvDir)
 
