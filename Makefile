@@ -1,4 +1,4 @@
-.PHONY: all rcpud tlssrv_o9 clean test install drawsrv execfs
+.PHONY: all rcpud tlssrv_o9 clean test install drawsrv execfs p9encode
 
 DT=/home/scott/Repo/drawterm
 INCS=-I$(DT)/include -I$(DT)
@@ -24,6 +24,11 @@ test: execfs
 	@echo "Running tests..."
 	go test -tags rcpud -count=1 ./cmd/rcpud/ ./internal/...
 
+p9encode:
+	@echo "Building p9encode..."
+	@mkdir -p bin
+	go build -o bin/p9encode ./cmd/p9encode
+
 execfs:
 	@echo "Building execfs (portable, for Linux testing)..."
 	@mkdir -p bin
@@ -46,6 +51,7 @@ help:
 	@echo "  drawsrv     - Build draw protocol server (from ~/Repo/drawsrv)"
 	@echo "  tlssrv_o9   - Build TLS server helper (C)"
 	@echo "  execfs      - Build the 9front-side exec service (portable test build)"
+	@echo "  p9encode    - Build the frame-to-/dev/draw stream tool"
 	@echo "  test        - Run tests"
 	@echo "  clean       - Remove built binaries"
 	@echo "  install     - Run rcpud directly"

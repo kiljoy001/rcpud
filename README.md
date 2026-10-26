@@ -173,14 +173,37 @@ the client's own tree.
 
 ### Display
 
-`internal/p9wl` is a Go port of the portable half of
+`pkg/p9wl` is a Go port of the portable half of
 [p9wl](https://github.com/maksym-radziwill/p9wl): the Plan 9 compressed image
 codec, adaptive tile and alpha-delta encoding, the `/dev/draw` command
 protocol, FFT phase-correlation scroll detection, and iounit-bounded batching.
+It is a normal importable package, not tied to this daemon:
+
+```go
+import "github.com/kiljoy001/rcpud/pkg/p9wl"
+
+screen, _ := p9wl.NewScreen(sink, 1024, 672, imageID, deltaID, 32*1024)
+for frame := range frames {
+	st, err := screen.Present(frame)   // only changed tiles are sent
+	...
+}
+```
+
+`pkg/p9wl` also ships a reference `Device`, an in-memory `/dev/draw` that
+applies a command stream, so the whole path can be exercised without 9front.
+`go doc github.com/kiljoy001/rcpud/pkg/p9wl` has runnable examples.
+
+`p9encode` is the smallest consumer: raw RGBA in, draw command stream out,
+and `-decode` back again.
+
+```sh
+ffmpeg -i in.mp4 -vf scale=1024:672 -pix_fmt rgba -f rawvideo - \
+  | ./bin/p9encode -size 1024x672 > stream
+```
 
 The Go encoder is byte-identical to the reference implementation, checked by
 golden vectors generated from p9wl's `draw/compress.c`
-(`internal/p9wl/testdata/gen_golden.c`). Scroll detection recovers synthetic
+(`pkg/p9wl/testdata/gen_golden.c`). Scroll detection recovers synthetic
 translations exactly and runs in about 7 ms for a 256×256 region on this
 machine, inside the paper's 5–10 ms budget.
 
@@ -188,7 +211,7 @@ What is *not* ported is the compositor: p9wl's Wayland half is wlroots, and
 reimplementing it would be the moving-target problem the paper argues against.
 A frame source is still needed — p9wl itself, a screen capture, or anything
 that can produce RGBA frames — and the session does not yet expose a draw sink.
-See `internal/p9wl/doc.go`.
+See `pkg/p9wl/doc.go`.
 
 `drawsrv` (wsysmsg desktop forwarding) is a separate project. `-drawsrv` in
 this tree only enables the local `/dev/fb/data` 9P file over DRM or `/dev/fb0`;
@@ -243,6 +266,8 @@ cmd/rcpud/magic.go       a.out and ELF identification
 cmd/rcpud/mount.go       9P view of local directories
 cmd/rcpud/log.go         live /log over 9P
 cmd/rcpud/fb.go          /dev/fb/data over 9P
+pkg/p9wl/                portable Plan 9 draw codec and pipeline (importable)
+cmd/p9encode/            raw frames to a /dev/draw command stream and back
 execfs/execfs.c          the 9front-side exec service
 util/install-binfmt      binfmt_misc registration
 ```

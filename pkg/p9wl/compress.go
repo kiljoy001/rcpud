@@ -1,11 +1,3 @@
-// Package p9wl implements the Plan 9 side of a p9wl-style framebuffer
-// encoder: the compressed image format, the /dev/draw command encoding, and
-// the tile pipeline that turns consecutive frames into draw commands.
-//
-// It is a Go port of the portable half of github.com/maksym-radziwill/p9wl
-// (draw/compress.c, draw/draw_helpers.h). The Wayland compositor itself is
-// not ported: that half is wlroots, and reimplementing wlroots is exactly what
-// the p9wl paper argues against. Frames come from a FrameSource.
 package p9wl
 
 import (
