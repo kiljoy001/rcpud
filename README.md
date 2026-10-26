@@ -1,52 +1,51 @@
 # rcpud — Remote CPU Daemon
 
-Connect to Linux machines from 9front using standard `rcpu`.
+Run a Linux shell from 9front with standard `rcpu`, and route Plan 9 binaries
+back home so they run on the machine that can actually run them.
 
-rcpud is a 9P-native remote shell daemon. It speaks drawterm's cpu protocol — dp9ik authentication via factotum, TLS-PSK encrypted transport, exportfs namespace export, and shell sessions with job control. No changes needed on the 9front side. Run `rcpu -h <host>` and it works.
+rcpud speaks drawterm's cpu protocol — dp9ik authentication through factotum,
+TLS-PSK transport, `exportfs` namespace export, and an rc shell with job
+control. Nothing needs to change on the 9front side to get a shell.
+
+On top of that it adds **smart execution**: a Plan 9 a.out binary found in the
+Linux filesystem is staged into the client's namespace and executed by the
+9front client through a small service called [`execfs`](execfs/execfs.c), with
+stdin, stdout and windows staying in the same session.
 
 ## Quick Start
 
 ### 1. Prerequisites
 
-- **plan9port**: Provides `factotum`, `9p`, `9pfuse`, and `rc`.
-- **OpenSSL Development Headers**: Required for the TLS-PSK CGo wrapper.
-- **Go 1.21+**: For building the daemon.
-- **FUSE**: Required for `9pfuse` to mount the remote namespace locally.
+- **plan9port** — `factotum`, `9p`, `9pfuse`, `rc`, `9c`/`9l` for `execfs`.
+- **OpenSSL development headers** — for the TLS-PSK CGo wrapper.
+- **Go 1.21+**.
+- **FUSE** — `9pfuse` mounts the session namespace for the shell.
 
 ### 2. Build
 
 ```sh
-make rcpud
+make rcpud     # bin/rcpud
+make execfs    # bin/execfs (portable build; see execfs/ for the 9front build)
 ```
 
-This builds the binary to `bin/rcpud`.
+### 3. Authentication
 
-### 3. Setup Authentication (Factotum)
-
-`rcpud` uses `factotum` for `dp9ik` authentication. It looks for factotum in the directory specified by the `NAMESPACE` environment variable.
+rcpud authenticates with `factotum`. It looks in `$NAMESPACE`:
 
 ```sh
-# Set a shared namespace for factotum and rcpud
 export NAMESPACE=/tmp/ns.$USER
 mkdir -p $NAMESPACE
-
-# Start factotum
 factotum &
 
-# Add a dp9ik key for your user.
-# The 'dom' (domain) must match what rcpud expects (default: rentonsoftworks.coin).
 echo 'key proto=dp9ik dom=rentonsoftworks.coin user=scott !password=secret' \
   | 9p write factotum/ctl
 ```
 
-### 4. Run the Daemon
+### 4. Run
 
 ```sh
-# Listen on the standard rcpu port (17019)
 ./bin/rcpud -l :17019
 ```
-
-### 5. Connect from 9front
 
 From a 9front terminal:
 
@@ -54,90 +53,188 @@ From a 9front terminal:
 rcpu -h <linux_ip> -u <user>
 ```
 
----
+The session starts plan9port's `rc` (from `$PLAN9/bin/rc`, default
+`/usr/local/plan9/bin/rc`) with the 9front namespace mounted at `$NAMESPACE`.
 
-## Usage & Flags
+## Smart execution
+
+Run a Plan 9 binary from the Linux shell and it executes on 9front:
 
 ```sh
-rcpud [flags]
+# on 9front, once per login
+execfs &
 ```
+
+```sh
+# on Linux, once, as root
+./util/install-binfmt /usr/local/bin/rcpud
+```
+
+Now, in an rcpu session:
+
+```sh
+$ ./hello.6            # a 6.out, mounted from 9front or copied to Linux
+$ acme                # Plan 9 editor, drawn natively by 9front
+```
+
+### How it works
+
+```
+Linux shell                 rcpud daemon                     9front client
+    |                           |                                 |
+    +-- execve hello.6 -------->|                                 |
+        (binfmt_misc)           |                                 |
+    rcpud -dispatch             |                                 |
+        | open srv/exec/clone   |                                 |
+        +---------------------->| stage hello.6 -> /tmp/.p9exec/  |
+                                | <sha256>  (content-addressed)   |
+                                | open client's srv/exec/clone -->|
+                                | write "path\0argv0\0args\n" --->| execfs
+                                |                                 |   fork/exec
+                                | read "exit 0\n" <---------------|
+        | exit 0 <--------------|                                 |
+```
+
+- **The clone file is the protocol.** Every `open("/srv/exec/clone")` is one
+  execution, so there is no request ID and no shared "last exec" state.
+  Concurrent dispatches cannot collide.
+- **Staging, not path translation.** The daemon copies the executable into the
+  client's namespace (`/tmp/.p9exec/<sha256>`) and asks the client to exec that
+  path. Plan 9 can exec from a 9P mount, and the file is visible to the client
+  by construction.
+- **Line-terminated requests** so a 9P write split across messages is harmless.
+- **Status is text**: `exit N`, `signal name`, or `fail reason`.
+
+`execfs` is a normal 9front file server, not a patch to anything. It inherits
+the user's namespace, so a routed program shares `/dev/cons`, `/dev/draw` and
+the clipboard with the rest of the session. A Plan 9 GUI program routed this
+way draws natively on 9front: no pixels cross the network.
+
+### Building execfs on 9front
+
+```sh
+cd execfs
+6c execfs.c && 6l -o execfs execfs.6
+cp execfs /bin/execfs
+echo 'execfs &' >> /lib/profile
+```
+
+`make execfs` builds a portable copy with plan9port, used by the Linux tests.
+
+### Limitations
+
+- execfs children inherit execfs's namespace, which is the user's login
+  namespace. It assumes the session's console is that namespace's `/dev/cons`
+  (true under drawterm). Multiple concurrent sessions need an explicit `cons=`
+  in the request, which is not implemented.
+- Arguments may not contain newlines.
+- Only regular files are staged, up to 64 MiB.
+- Registration uses the `P` flag, so `argv[0]` is preserved. Both documented
+  argument orders are accepted.
+
+## Flags
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-l <addr>` | Listen address (e.g. `:17019`). If empty, runs over stdio (for `inetd`/`ssh`). | `""` |
-| `-mount <path>` | Export a local directory to the 9front client. Can be `path` or `name=path`. Repeatable. | `[]` |
-| `-drawsrv <addr>` | Address of a running `drawsrv` instance (e.g. `:17029`) to enable framebuffer export. | `""` |
-| `-no-strip` | Disable stripping of ANSI escape codes. | `false` |
+| `-l <addr>` | Listen address (e.g. `:17019`). Empty means stdio. | `""` |
+| `-mount <path>` | Serve a local directory at `/<name>`. `path` or `name=path`, repeatable. | none |
+| `-no-strip` | Do not strip ANSI escape sequences from the shell stream. | `false` |
+| `-drawsrv <addr>` | Enable local `/dev/fb/data` export (see below). | `""` |
+| `-dispatch` | binfmt_misc handler mode. Not for direct use. | `false` |
 
-### Example with Mounts
+Mounts appear at the namespace root as `/scott`, `/work`, and so on, alongside
+the client's own tree.
 
-To mount your Linux home directory and a project folder:
+## Namespace
 
-```sh
-./bin/rcpud -l :17019 -mount $HOME -mount work=/home/scott/projects/myproj
-```
+| Path | Meaning |
+|------|---------|
+| `/dev/cons` | the client's console, proxied |
+| `/srv/exec/clone` | remote execution (smart execution) |
+| `/log` | live daemon log |
+| `/<mount>` | local directories from `-mount` |
+| `/plan9`, `/bin` | plan9port, auto-mounted if installed |
 
-On 9front, these will appear under `/n/client/` (e.g., `/n/client/scott` and `/n/client/work`).
-
-## Features
+## Status
 
 | Feature | Status |
 |---------|--------|
-| dp9ik authentication via factotum | Done |
-| TLS-PSK encrypted channel | Done |
-| Interactive rc shell with pty job control | Done |
-| Delete key (note relay → SIGINT) | Done |
-| `/dev/cons` proxied from drawterm | Done |
-| ANSI escape stripping for clean output | Done |
-| `-mount` flag: serve local directories | Done |
-| Hostname display in shell prompt | Done |
-| systemd service file | TBD |
+| dp9ik authentication via factotum | done |
+| TLS-PSK channel | done |
+| Interactive rc shell with pty job control | done |
+| `/dev/cons` proxied from the client | done |
+| `-mount` local directories | done |
+| Smart execution (`/srv/exec/clone` + execfs) | done |
+| binfmt_misc registration | `bin/install-binfmt` |
+| ANSI escape stripping | done |
+| Terminal resize | not yet (pty fixed at 24×80) |
+| Framebuffer desktop forwarding | separate project, see below |
+| systemd unit | not yet |
 
-## drawsrv — graphical desktop forwarding
+### drawsrv
 
-[drawsrv](https://github.com/kiljoy001/drawsrv) is a separate daemon that forwards
-the Linux framebuffer to 9front via the wsysmsg draw protocol. It integrates with
-rcpud via the `-drawsrv` flag:
+`drawsrv` forwards a Linux desktop to 9front over the wsysmsg draw protocol.
+It is a separate daemon. `-drawsrv` in this tree only enables the local
+`/dev/fb/data` 9P file over DRM or `/dev/fb0`; it does not connect to drawsrv.
+
+## Tests
 
 ```sh
-rcpud -l :17019 -drawsrv :17029
+make test          # builds execfs, then: go test -tags rcpud ./cmd/rcpud ./internal/...
+go test -tags rcpud -race ./cmd/rcpud/
 ```
 
-See the [drawsrv repo](https://github.com/kiljoy001/drawsrv) for details.
+Coverage is concentrated on the protocol edges:
+
+- `execfs_test.go` — the real `execfs` binary over a 9P socket: exit status,
+  arguments, missing binaries, eight concurrent executions.
+- `exec_router_test.go` — staging into a client namespace, content addressing,
+  request encoding, status parsing.
+- `dispatch_test.go` — the real `-dispatch` handler against a real FUSE mount of
+  the session namespace, plus the ELF/Plan 9/unknown routing decisions.
+- `rcpud_test.go` — auth, script parsing, pty/direct shell, mounts, notes.
 
 ## Architecture
 
 ```
 9front drawterm
-    │
-    └── rcpu ──→ rcpud:17019 ──→ dp9ik auth ──→ TLS-PSK ──→ shell + namespace
+    |
+    +-- rcpu ----> rcpud:17019 --> p9any/dp9ik --> TLS-PSK
+                                     |
+                                     +--> read rc script (dir=, cmd=)
+                                     +--> 9P client of the client's exportfs
+                                     +--> session namespace (go9p) --> 9pfuse
+                                     |      +-- /dev/cons proxy
+                                     |      +-- /srv/exec/clone
+                                     |      +-- /log, -mount trees
+                                     +--> plan9port rc on a pty
 ```
 
-For graphical sessions, drawsrv runs alongside rcpud:
+Smart execution adds a second 9P hop in the other direction: the session's
+`/srv/exec/clone` forwards to `execfs` in the client's own namespace, which
+forks and reports a status.
+
+## Project layout
 
 ```
-9front drawterm
-    │
-    ├── rcpu ──→ rcpud:17019 ──→ shell
-    │
-    └── rcpu -G ──→ drawsrv:17029 ──→ fb capture ──→ wsysmsg
-                                          │
-                               uinput mouse/kbd ←──┘
-```
-
-## Project Structure
-
-```
-cmd/rcpud/main.go      — CPU daemon entry point: auth, TLS, pty shell, namespace serving
-cmd/rcpud/authproxy.go — Fixed factotum proxy (io.ReadFull TCP bugfix)
-cmd/rcpud/ssl_psk.go   — OpenSSL TLS-PSK wrapper (CGo)
-cmd/rcpud/mount.go     — Local directory serving through 9P namespace
-cmd/rcpud/gortns.go    — Agent manager (experimental)
+cmd/rcpud/main.go        session setup, rcpu protocol, shell wiring
+cmd/rcpud/authproxy.go   factotum RPC proxy (exact phase reads)
+cmd/rcpud/ssl_psk.go     OpenSSL TLS-PSK wrapper (CGo)
+cmd/rcpud/exec_router.go staging and the client-side clone protocol
+cmd/rcpud/exec.go        /srv/exec/clone as seen by the dispatcher
+cmd/rcpud/magic.go       a.out and ELF identification
+cmd/rcpud/mount.go       9P view of local directories
+cmd/rcpud/log.go         live /log over 9P
+cmd/rcpud/fb.go          /dev/fb/data over 9P
+execfs/execfs.c          the 9front-side exec service
+util/install-binfmt      binfmt_misc registration
 ```
 
 ## Similar projects
 
-[perpen/lx](https://github.com/perpen/lx) pioneered the idea of using Linux as a Plan 9 cpu server. Written in C against plan9port, last updated 2019. rcpud takes the same idea in Go with drawterm wire compatibility.
+[perpen/lx](https://github.com/perpen/lx) pioneered Linux as a Plan 9 cpu
+server, in C against plan9port. rcpud takes the same idea in Go with drawterm
+wire compatibility, and adds execution routing in the other direction.
 
 ## License
 

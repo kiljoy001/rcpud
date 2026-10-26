@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/knusbaum/go9p/fs"
@@ -68,8 +69,10 @@ func (d *mountDir) Children() map[string]fs.FSNode {
 
 // mountFile implements fs.File backed by a real file on disk.
 type mountFile struct {
-	stat  proto.Stat
-	path  string
+	stat proto.Stat
+	path string
+
+	mu    sync.Mutex
 	opens map[uint64]*os.File
 }
 
@@ -105,12 +108,16 @@ func (f *mountFile) Open(fid uint64, mode proto.Mode) error {
 	if err != nil {
 		return err
 	}
+	f.mu.Lock()
 	f.opens[fid] = file
+	f.mu.Unlock()
 	return nil
 }
 
 func (f *mountFile) Read(fid uint64, offset uint64, count uint64) ([]byte, error) {
+	f.mu.Lock()
 	file := f.opens[fid]
+	f.mu.Unlock()
 	if file == nil {
 		return nil, fmt.Errorf("file not open")
 	}
@@ -126,7 +133,9 @@ func (f *mountFile) Read(fid uint64, offset uint64, count uint64) ([]byte, error
 }
 
 func (f *mountFile) Write(fid uint64, offset uint64, data []byte) (uint32, error) {
+	f.mu.Lock()
 	file := f.opens[fid]
+	f.mu.Unlock()
 	if file == nil {
 		return 0, fmt.Errorf("file not open")
 	}
@@ -135,8 +144,11 @@ func (f *mountFile) Write(fid uint64, offset uint64, data []byte) (uint32, error
 }
 
 func (f *mountFile) Close(fid uint64) error {
-	if file := f.opens[fid]; file != nil {
-		delete(f.opens, fid)
+	f.mu.Lock()
+	file := f.opens[fid]
+	delete(f.opens, fid)
+	f.mu.Unlock()
+	if file != nil {
 		return file.Close()
 	}
 	return nil

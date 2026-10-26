@@ -74,7 +74,7 @@ func OpenFB0() (*Buf, error) {
 	}
 	var vi struct {
 		X, Y, Xv, Yv, Xo, Yo, Bpp uint32
-		_ [44]byte
+		_                         [44]byte
 	}
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x4600, uintptr(unsafe.Pointer(&vi))); e != 0 {
 		syscall.Close(fd)

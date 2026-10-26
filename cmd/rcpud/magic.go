@@ -37,22 +37,24 @@ var p9Magics = []uint32{
 }
 
 func identifyBinary(path string) (BinaryType, error) {
-	// Try FD 3 first (binfmt_misc 'O' flag)
-	f := os.NewFile(3, "binfmt_fd")
-	if f != nil {
-		// Check if it's a valid FD
-		if _, err := f.Seek(0, 0); err == nil {
-			return identifyFromFile(f)
-		}
+	// Read the path we were given. This is the normal case, including files
+	// reached through a -mount.
+	f, err := os.Open(path)
+	if err == nil {
+		defer f.Close()
+		return identifyFromFile(f)
 	}
 
-	// Fallback to opening the path
-	f, err := os.Open(path)
-	if err != nil {
-		return BinUnknown, err
+	// binfmt_misc's optional 'O' flag passes the open binary on fd 3. Use it
+	// only as a fallback: os.NewFile succeeds for any fd number (including a
+	// closed one), and a supervisor may have left an unrelated fd 3 open.
+	if fd := os.NewFile(3, "binfmt_fd"); fd != nil {
+		if fi, serr := fd.Stat(); serr == nil && fi.Mode().IsRegular() {
+			defer fd.Close()
+			return identifyFromFile(fd)
+		}
 	}
-	defer f.Close()
-	return identifyFromFile(f)
+	return BinUnknown, err
 }
 
 func identifyFromFile(f io.ReadSeeker) (BinaryType, error) {

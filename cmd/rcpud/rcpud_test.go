@@ -176,7 +176,7 @@ func TestSetupNamespace(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Server side
 	fsys, root := fs.NewFS(user, user, 0755)
 	devDir := fs.NewStaticDir(fsys.NewStat("dev", user, user, 0755|proto.DMDIR))
@@ -184,18 +184,18 @@ func TestSetupNamespace(t *testing.T) {
 	consFile := fs.NewStaticFile(fsys.NewStat("cons", user, user, 0666), []byte(""))
 	devDir.AddChild(consFile)
 	go go9p.ServeReadWriter(s, s, fsys.Server())
-	
+
 	// Client side
 	cl, err := client.NewClient(c, user, "")
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
-	
-	nsFS, nsRoot := setupNamespace(cl, user)
+
+	nsFS, nsRoot := setupNamespace(cl, user, nil, nil)
 	if nsFS == nil || nsRoot == nil {
 		t.Fatal("setupNamespace returned nil")
 	}
-	
+
 	// Verify dev/cons was proxied
 	cf := getConsFile(nsRoot)
 	if cf == nil {
@@ -208,7 +208,7 @@ func TestWatchInterrupts(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Server side
 	fsys, root := fs.NewFS(user, user, 0755)
 	mntDir := fs.NewStaticDir(fsys.NewStat("mnt", user, user, 0755|proto.DMDIR))
@@ -218,15 +218,15 @@ func TestWatchInterrupts(t *testing.T) {
 	noteFile := fs.NewStaticFile(fsys.NewStat("data", user, user, 0666), []byte("interrupt\n"))
 	cpuDir.AddChild(noteFile)
 	go go9p.ServeReadWriter(s, s, fsys.Server())
-	
+
 	// Client side
 	cl, err := client.NewClient(c, user, "")
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
-	
+
 	noteCh := watchInterrupts(cl)
-	
+
 	select {
 	case note := <-noteCh:
 		if note != "interrupt" {
@@ -242,31 +242,31 @@ func TestPipeConsToPty(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Server side
 	fsys, root := fs.NewFS(user, user, 0755)
 	consFile := fs.NewStaticFile(fsys.NewStat("cons", user, user, 0666), []byte("input-from-cons"))
 	root.AddChild(consFile)
 	go go9p.ServeReadWriter(s, s, fsys.Server())
-	
+
 	// Client side
 	cl, err := client.NewClient(c, user, "")
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
 	cf, _ := cl.Open("cons", proto.Oread)
-	
+
 	r, w, _ := os.Pipe()
 	defer r.Close()
 	defer w.Close()
-	
+
 	go pipeConsToPty(cf, w)
-	
+
 	// Server side has the data. Once it's read, we should close or change it.
 	// Actually, the easy way is to close the server handle after a bit.
 	time.Sleep(50 * time.Millisecond)
 	s.Close()
-	
+
 	buf := make([]byte, 100)
 	n, err := r.Read(buf)
 	if err != nil {
@@ -282,33 +282,33 @@ func TestPipePtyToCons(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Server side
 	fsys, root := fs.NewFS(user, user, 0755)
 	// We need a file that supports WriteAt. StaticFile does.
 	consFile := fs.NewStaticFile(fsys.NewStat("cons", user, user, 0666), nil)
 	root.AddChild(consFile)
 	go go9p.ServeReadWriter(s, s, fsys.Server())
-	
+
 	// Client side
 	cl, err := client.NewClient(c, user, "")
 	if err != nil {
 		t.Fatalf("NewClient failed: %v", err)
 	}
 	cf, _ := cl.Open("cons", proto.Owrite)
-	
+
 	r, w, _ := os.Pipe()
 	defer r.Close()
 	defer w.Close()
-	
+
 	go pipePtyToCons(r, cf, true) // strip ANSI
-	
+
 	w.Write([]byte("\x1b[31moutput\x1b[0m"))
 	w.Close() // trigger EOF for pipePtyToCons
-	
+
 	// Wait for pipe to finish
 	time.Sleep(100 * time.Millisecond)
-	
+
 	// Read back from server side to verify write
 	// Since we're in-memory, we can check the testFile directly if we have a handle
 	// but we don't easily have it here. Let's use the client to read it back.
@@ -328,15 +328,15 @@ func TestRelayNotes(t *testing.T) {
 		t.Fatalf("Failed to start command: %v", err)
 	}
 	defer cmd.Process.Kill()
-	
+
 	noteCh := make(chan string, 1)
 	go relayNotes(noteCh, cmd)
-	
+
 	noteCh <- "interrupt"
-	
+
 	// Wait a moment for signal to be relayed
 	time.Sleep(100 * time.Millisecond)
-	
+
 	// If the command is still running, it might have ignored the signal,
 	// but the important thing is that relayNotes didn't crash.
 	// We can check if it's still alive.
@@ -349,11 +349,11 @@ func TestMountDummyMethods(t *testing.T) {
 	user := "scott"
 	tempDir, _ := os.MkdirTemp("", "mount-dummy-test")
 	defer os.RemoveAll(tempDir)
-	
+
 	filePath := filepath.Join(tempDir, "test.txt")
 	os.WriteFile(filePath, []byte("test"), 0644)
 	fi, _ := os.Stat(filePath)
-	
+
 	md := newMountDir(tempDir, "mnt", user, user)
 	md.SetParent(nil)
 	if md.Parent() != nil {
@@ -362,7 +362,7 @@ func TestMountDummyMethods(t *testing.T) {
 	if err := md.WriteStat(&proto.Stat{}); err == nil {
 		t.Error("Expected error on WriteStat")
 	}
-	
+
 	mf := newMountFile(filePath, fi, user, user)
 	mf.SetParent(nil)
 	if mf.Parent() != nil {
@@ -437,7 +437,7 @@ func TestProxyAuth(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Mock openFactotum
 	oldOpen := openFactotum
 	openFactotum = func() (io.ReadWriteCloser, error) {
@@ -460,7 +460,7 @@ func TestProxyAuth(t *testing.T) {
 		writeP9Array(aiBuf, []byte("secret"))
 		s.Write(append([]byte("ok "), aiBuf.Bytes()...))
 	}()
-	
+
 	rw := new(bytes.Buffer)
 	ai, err := proxyAuth(rw, "dom=%s", "test")
 	if err != nil {
@@ -507,7 +507,7 @@ func TestLaunchShellPtySuccess(t *testing.T) {
 
 	// launchShell will call runShellPty which calls prepareShellCmd + Start + Wait.
 	// Using /bin/echo means it exits quickly.
-	launchShell(user, "host", "/bin/echo", clientEnv, nsRoot, noteCh, nsDir)
+	launchShell(user, "host", []string{"/bin/echo"}, clientEnv, nsRoot, noteCh, nsDir)
 }
 
 func TestLaunchShellPtySlaveFail(t *testing.T) {
@@ -542,7 +542,7 @@ func TestLaunchShellPtySlaveFail(t *testing.T) {
 	nsRoot.AddChild(devDir)
 
 	// slave open will fail after 5 retries → falls through to runShellDirect
-	launchShell(user, "host", "/bin/echo", clientEnv, nsRoot, noteCh, nsDirWithCons)
+	launchShell(user, "host", []string{"/bin/echo"}, clientEnv, nsRoot, noteCh, nsDirWithCons)
 }
 
 func TestLaunchShellDirect(t *testing.T) {
@@ -551,29 +551,29 @@ func TestLaunchShellDirect(t *testing.T) {
 	defer os.RemoveAll(nsDir)
 	os.MkdirAll(filepath.Join(nsDir, "dev"), 0755)
 	os.WriteFile(filepath.Join(nsDir, "dev/cons"), nil, 0666)
-	
+
 	// Mock openPtyFunc to fail
 	oldOpen := openPtyFunc
 	openPtyFunc = func() (*os.File, string, error) {
 		return nil, "", fmt.Errorf("mock-pty-fail")
 	}
 	defer func() { openPtyFunc = oldOpen }()
-	
+
 	noteCh := make(chan string, 1)
 	clientEnv := map[string]string{"cmd": "echo hello"}
-	
+
 	// We need a dummy nsRoot with dev/cons for getConsFile
 	fsys, nsRoot := fs.NewFS(user, user, 0755)
 	devDir := fs.NewStaticDir(fsys.NewStat("dev", user, user, 0755|proto.DMDIR))
 	nsRoot.AddChild(devDir)
-	
+
 	// Since launchShell calls Run(), it will actually execute "echo hello".
 	// We need to make sure the binary exists. On Linux "echo" is usually in /bin/echo.
 	shellPath := "/bin/echo"
-	
+
 	// This might still be flaky if it tries to open real /dev/cons via nsDir.
 	// But we setup nsDir/dev/cons as a real file.
-	launchShell(user, "host", shellPath, clientEnv, nsRoot, noteCh, nsDir)
+	launchShell(user, "host", []string{shellPath}, clientEnv, nsRoot, noteCh, nsDir)
 }
 
 func TestRunShellPty(t *testing.T) {
@@ -581,29 +581,29 @@ func TestRunShellPty(t *testing.T) {
 	s, c := net.Pipe()
 	defer s.Close()
 	defer c.Close()
-	
+
 	// Server side (cons)
 	fsys, root := fs.NewFS(user, user, 0755)
 	consFile := fs.NewStaticFile(fsys.NewStat("cons", user, user, 0666), nil)
 	root.AddChild(consFile)
 	go go9p.ServeReadWriter(s, s, fsys.Server())
-	
+
 	// Client side
 	cl, _ := client.NewClient(c, user, "")
 	cf, _ := cl.Open("cons", proto.Ordwr)
-	
+
 	// PTY Mock
 	pr, _, _ := os.Pipe() // ptyM
 	_, sw, _ := os.Pipe() // slave
-	
+
 	noteCh := make(chan string, 1)
 	clientEnv := map[string]string{"cmd": "echo pty-test"}
-	
+
 	// We use sw as slave (it's a *os.File)
 	// and pr as ptyM
-	
+
 	// This will actually run the command
-	runShellPty(pr, sw, cf, noteCh, user, "host", "/bin/echo", clientEnv, "/tmp")
+	runShellPty(pr, sw, cf, noteCh, user, "host", []string{"/bin/echo"}, clientEnv, "/tmp")
 }
 
 func TestProxyDummyMethods(t *testing.T) {
@@ -617,22 +617,22 @@ func TestMountFileReadWriteErrors(t *testing.T) {
 	user := "scott"
 	tempDir, _ := os.MkdirTemp("", "file-err-test")
 	defer os.RemoveAll(tempDir)
-	
+
 	filePath := filepath.Join(tempDir, "test.txt")
 	os.WriteFile(filePath, []byte("content"), 0644)
 	fi, _ := os.Stat(filePath)
 	mf := newMountFile(filePath, fi, user, user)
-	
+
 	// Read without open
 	if _, err := mf.Read(1, 0, 5); err == nil {
 		t.Error("Expected error on Read without Open")
 	}
-	
+
 	// Write without open
 	if _, err := mf.Write(1, 0, []byte("data")); err == nil {
 		t.Error("Expected error on Write without Open")
 	}
-	
+
 	// Close without open
 	if err := mf.Close(1); err != nil {
 		// should be nil but good to call
@@ -656,9 +656,9 @@ func TestHandleRcpuFull(t *testing.T) {
 	go func() {
 		buf := make([]byte, 4096)
 		// Negotiation
-		s.Read(buf)                // read v.2...
+		s.Read(buf)                  // read v.2...
 		s.Write([]byte("dp9ik\x00")) // send choice
-		s.Read(buf)                // read OK\x00
+		s.Read(buf)                  // read OK\x00
 
 		// Auth (none)
 
@@ -689,7 +689,7 @@ func TestHandleRcpuFull(t *testing.T) {
 
 	oldStartSrv := startUnix9PServerFunc
 	startUnix9PServerFunc = func(nsFS *fs.FS, user string) (string, net.Listener, error) {
-		return "/tmp/mock.sock", &mockListener{}, nil
+		return filepath.Join(os.TempDir(), "o9.sock.mock", "o9.sock"), &mockListener{}, nil
 	}
 	defer func() { startUnix9PServerFunc = oldStartSrv }()
 
@@ -735,29 +735,31 @@ func TestHandleRcpuFull(t *testing.T) {
 	// 3. Run handleRcpu
 	handleRcpu(c, "domain", nil)
 }
+
 type mockListener struct{}
+
 func (m *mockListener) Accept() (net.Conn, error) { return nil, fmt.Errorf("mock") }
-func (m *mockListener) Close() error { return nil }
-func (m *mockListener) Addr() net.Addr { return &net.TCPAddr{} }
+func (m *mockListener) Close() error              { return nil }
+func (m *mockListener) Addr() net.Addr            { return &net.TCPAddr{} }
 
 func TestTlsConnBoilerplate(t *testing.T) {
 	c := &tlsConn{
 		laddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234},
 		raddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5678},
 	}
-	
+
 	if c.LocalAddr().String() != "127.0.0.1:1234" {
 		t.Errorf("Unexpected local addr: %s", c.LocalAddr())
 	}
 	if c.RemoteAddr().String() != "127.0.0.1:5678" {
 		t.Errorf("Unexpected remote addr: %s", c.RemoteAddr())
 	}
-	
+
 	// These are no-ops but should be callable
 	c.SetDeadline(time.Now())
 	c.SetReadDeadline(time.Now())
 	c.SetWriteDeadline(time.Now())
-	
+
 	// Close (ssl is nil, so it should just close f)
 	// We need a real file to close
 	r, w, _ := os.Pipe()
@@ -990,38 +992,49 @@ func TestAuthRpcError(t *testing.T) {
 	}
 }
 
-func TestParseScriptProperty(t *testing.T) {
-	f := func(keys, values []string) bool {
-		if len(keys) != len(values) {
-			return true // skip unequal lengths
-		}
-		var script bytes.Buffer
-		expected := make(map[string]string)
-		for i, k := range keys {
-			if k == "" || strings.Contains(k, "=") || strings.Contains(k, "\n") {
-				continue
-			}
-			v := values[i]
-			if strings.Contains(v, "\n") || strings.Contains(v, "=") {
-				continue
-			}
-			line := fmt.Sprintf("%s=%s\n", k, v)
-			script.WriteString(line)
-			// parseScript trims trailing whitespace and strips surrounding quotes.
-			expected[k] = strings.Trim(strings.TrimSpace(v), "'\"")
-		}
-
-		result := parseScript(script.Bytes())
-		for k, v := range expected {
-			if result[k] != v {
-				return false
-			}
-		}
-		return true
+func TestParseScriptAssignments(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   map[string]string
+	}{
+		{"plain", "dir=/home/scott\ncmd=rc\n", map[string]string{"dir": "/home/scott", "cmd": "rc"}},
+		{"quoted", "dir='/home/scott space'\ncmd=\"rc -l\"\n", map[string]string{"dir": "/home/scott space", "cmd": "rc -l"}},
+		{"empty list", "cmd=()\n", map[string]string{"cmd": "()"}},
+		{"blank lines", "\ndir=/tmp\n\ncmd=rc\n", map[string]string{"dir": "/tmp", "cmd": "rc"}},
+		{"rc code", "dir=/tmp\n'server'=fn(){ x=1 }\n", map[string]string{"dir": "/tmp"}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseScript([]byte(tt.script))
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("parseScript(%q) = %v, want %v", tt.script, got, tt.want)
+			}
+		})
+	}
+}
 
-	if err := quick.Check(f, nil); err != nil {
-		t.Error(err)
+func TestParseScriptStopsAtRcCode(t *testing.T) {
+	// A real 9front rcpu payload: two assignments, then a function body that
+	// happens to contain '=' characters.
+	script := []byte("dir=/usr/scott\n" +
+		"cmd=(rc -lc 'mk check')\n" +
+		"'server'=fn(){ mount -nc /fd/0 /mnt/term || exit; </mnt/term/fd/10 >[2=/mnt/term/fd/12 { service=cpu exec $cmd } }\n" +
+		"server\n")
+
+	env := parseScript(script)
+	if env["dir"] != "/usr/scott" {
+		t.Errorf("dir = %q", env["dir"])
+	}
+	if env["cmd"] != "(rc -lc 'mk check')" {
+		t.Errorf("cmd = %q", env["cmd"])
+	}
+	if _, ok := env["service"]; ok {
+		t.Error("parser consumed rc code as environment")
+	}
+	argv := rcWordList(env["cmd"])
+	if len(argv) != 3 || argv[0] != "rc" || argv[1] != "-lc" || argv[2] != "mk check" {
+		t.Errorf("rcWordList = %q", argv)
 	}
 }
 
@@ -1033,7 +1046,7 @@ func TestResolveShellProperty(t *testing.T) {
 			return false
 		}
 		if cmd == "" || cmd == "()" {
-			return shell == "/usr/local/bin/rc"
+			return shell == filepath.Join(plan9Root(), "bin", "rc")
 		}
 		return shell == cmd
 	}
@@ -1130,8 +1143,8 @@ func TestResolveShell(t *testing.T) {
 		expected string
 	}{
 		{map[string]string{"cmd": "bash"}, "bash"},
-		{map[string]string{}, "/usr/local/bin/rc"},
-		{map[string]string{"cmd": "()"}, "/usr/local/bin/rc"},
+		{map[string]string{}, filepath.Join(plan9Root(), "bin", "rc")},
+		{map[string]string{"cmd": "()"}, filepath.Join(plan9Root(), "bin", "rc")},
 	}
 
 	for _, tt := range tests {
@@ -1181,7 +1194,7 @@ func TestPrepareShellCmd(t *testing.T) {
 		"dir": "/home/scott",
 	}
 
-	cmd := prepareShellCmd(shellPath, authedUser, hname, nsDir, nil, clientEnv, "plan9")
+	cmd := prepareShellCmd([]string{shellPath}, authedUser, hname, nsDir, nil, clientEnv, "plan9")
 
 	if cmd.Path != shellPath {
 		t.Errorf("Expected path %q, got %q", shellPath, cmd.Path)
@@ -1245,21 +1258,25 @@ func TestRunStdioDefaults(t *testing.T) {
 		os.Setenv("AUTH_DOM", oldDom)
 	}()
 
+	// A closed pipe makes the client side hang up immediately.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	defer pr.Close()
+
+	oldStdio := stdioConnFunc
+	stdioConnFunc = func() net.Conn { return &stdioConn{pr, os.Stdout} }
+	defer func() { stdioConnFunc = oldStdio }()
+
 	done := make(chan struct{})
 	go func() {
-		err := run("", nil)
-		// handleRcpu on closed stdin returns an error
-		if err == nil {
-			t.Log("run returned nil")
+		if err := run("", nil); err != nil {
+			t.Errorf("run: %v", err)
 		}
 		close(done)
 	}()
-
-	oldStdin := os.Stdin
-	r, w, _ := os.Pipe()
-	os.Stdin = r
-	w.Close()
-	defer func() { os.Stdin = oldStdin }()
 
 	select {
 	case <-done:

@@ -125,6 +125,9 @@ type FBFile struct {
 	*fs.BaseFile
 	fb    Copyer
 	fbLen uint64
+
+	mu    sync.Mutex
+	snaps map[uint64][]byte
 }
 
 func (f *FBFile) Open(fid uint64, omode proto.Mode) error {
@@ -132,7 +135,16 @@ func (f *FBFile) Open(fid uint64, omode proto.Mode) error {
 }
 
 func (f *FBFile) Read(fid uint64, offset uint64, count uint64) ([]byte, error) {
-	pix := f.fb.Copy()
+	// Copy once per read pass. Copying the whole framebuffer for every 8k
+	// chunk made a full read quadratic (8 MB per chunk).
+	if offset == 0 || f.snaps[fid] == nil {
+		f.mu.Lock()
+		f.snaps[fid] = f.fb.Copy()
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	pix := f.snaps[fid]
+	f.mu.Unlock()
 	if offset >= uint64(len(pix)) {
 		return nil, fmt.Errorf("EOF")
 	}
@@ -144,6 +156,9 @@ func (f *FBFile) Read(fid uint64, offset uint64, count uint64) ([]byte, error) {
 }
 
 func (f *FBFile) Close(fid uint64) error {
+	f.mu.Lock()
+	delete(f.snaps, fid)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -174,6 +189,7 @@ func addFramebuffer(fsys *fs.FS, root *fs.StaticDir, user string, fb Copyer) {
 	fbDir.AddChild(&FBFile{
 		BaseFile: fs.NewBaseFile(stat),
 		fb:       fb,
+		snaps:    map[uint64][]byte{},
 	})
 	devDir.AddChild(fbDir)
 	log.Printf("Framebuffer /dev/fb/data (%d bytes)", len(pix))

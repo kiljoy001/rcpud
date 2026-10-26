@@ -34,9 +34,24 @@ func NewLogManager() *LogManager {
 	return lm
 }
 
+// logMax keeps a long-lived daemon from growing without bound. When the
+// buffer passes the limit the oldest half is dropped and readers restart at
+// the beginning of what is left.
+const logMax = 4 << 20
+
 func (lm *LogManager) Write(p []byte) (n int, err error) {
 	lm.mu.Lock()
 	n, err = lm.buf.Write(p)
+	if lm.buf.Len() > logMax {
+		keep := append([]byte(nil), lm.buf.Bytes()[lm.buf.Len()-logMax/2:]...)
+		lm.buf.Reset()
+		lm.buf.Write(keep)
+		lm.rmu.Lock()
+		for fid := range lm.readers {
+			lm.readers[fid] = 0
+		}
+		lm.rmu.Unlock()
+	}
 	lm.mu.Unlock()
 
 	// Notify waiting readers

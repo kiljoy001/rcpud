@@ -1,0 +1,94 @@
+#!/bin/sh
+# install-binfmt - route Plan 9 a.out binaries to rcpud.
+#
+# Run as root on the Linux host. After this, executing a Plan 9 binary whose
+# file is visible to the shell (for example from a -mount) hands it to
+# `rcpud -dispatch`, which stages it into the 9front client's namespace and
+# runs it there.
+#
+#   ./bin/install-binfmt /usr/local/bin/rcpud
+#
+# Remove every registration again with:
+#
+#   ./bin/install-binfmt -r
+#
+# The magics are the constants from 9front's sys/include/a.out.h:
+#	_MAGIC(f, b) = f | (4b*b + 7)
+# and they are stored big-endian in the a.out header.
+
+set -e
+
+BIN=${1:-/usr/local/bin/rcpud}
+REG=/proc/sys/fs/binfmt_misc/register
+
+if [ "$1" = "-r" ]; then
+	for f in /proc/sys/fs/binfmt_misc/p9-*; do
+		[ -e "$f" ] && echo -1 > "$f"
+	done
+	exit 0
+fi
+
+if [ ! -d /proc/sys/fs/binfmt_misc ]; then
+	mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
+fi
+if [ ! -w "$REG" ]; then
+	echo "install-binfmt: $REG is not writable (are you root?)" >&2
+	exit 1
+fi
+if [ ! -x "$BIN" ]; then
+	echo "install-binfmt: $BIN is not executable" >&2
+	exit 1
+fi
+
+# name:type:offset:magic:mask:interpreter:flags
+#
+#   P  pass the original argv[0] through to the interpreter
+#   C  compute credentials from the binary
+#
+# 'O' (pass an open fd) is deliberately not used: the handler reads the file
+# by path, which also works for files reached through a mount.
+register() {
+	name=$1
+	magic=$2
+	line=":$name:M::\\x00\\x00$magic\\xff\\xff::${BIN}:PC"
+	if [ -e "/proc/sys/fs/binfmt_misc/$name" ]; then
+		printf '-1\n' > "/proc/sys/fs/binfmt_misc/$name"
+	fi
+	printf '%s\n' "$line" > "$REG"
+	echo "registered $name -> $BIN"
+}
+
+# 68020
+register p9-m68020 '\\x01\\x07'
+# 386
+register p9-386 '\\x01\\xeb'
+# 960
+register p9-960 '\\x02\\x47'
+# sparc
+register p9-sparc '\\x02\\xab'
+# mips BE
+register p9-mips '\\x04\\x07'
+# mips 4k BE
+register p9-mips4k '\\x05\\x17'
+# arm
+register p9-arm '\\x06\\x47'
+# powerpc
+register p9-powerpc '\\x06\\xeb'
+# mips 4k LE
+register p9-mips4kle '\\x07\\x97'
+# alpha
+register p9-alpha '\\x08\\x4b'
+# mips 3k LE
+register p9-mips3kle '\\x09\\x07'
+# sparc64
+register p9-sparc64 '\\x09\\xcb'
+# amd64
+register p9-amd64 '\\x8a\\x97'
+# powerpc64
+register p9-powerpc64 '\\x8b\\x6b'
+# arm64
+register p9-arm64 '\\x8c\\x47'
+
+echo
+echo "Plan 9 binaries now route through rcpud -dispatch."
+echo "Check with: cat /proc/sys/fs/binfmt_misc/p9-amd64"

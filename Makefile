@@ -1,4 +1,4 @@
-.PHONY: all rcpud tlssrv_o9 clean test install drawsrv
+.PHONY: all rcpud tlssrv_o9 clean test install drawsrv execfs
 
 DT=/home/scott/Repo/drawterm
 INCS=-I$(DT)/include -I$(DT)
@@ -9,7 +9,7 @@ all: rcpud tlssrv_o9
 rcpud:
 	@echo "Building rcpud..."
 	@mkdir -p bin
-	go build -tags rcpud -o bin/rcpud .
+	go build -tags rcpud -o bin/rcpud ./cmd/rcpud
 
 drawsrv:
 	@echo "Building drawsrv (see ~/Repo/drawsrv)..."
@@ -20,9 +20,15 @@ tlssrv_o9: tlssrv_o9.c stubs_o9.c
 	gcc -O2 $(INCS) -o bin/tlssrv_o9 tlssrv_o9.c stubs_o9.c $(LIBS) 2>/dev/null || \
 	gcc -O2 $(INCS) -o bin/tlssrv_o9 tlssrv_o9.c stubs_o9.c $(LIBS)
 
-test:
+test: execfs
 	@echo "Running tests..."
 	go test -tags rcpud -count=1 ./cmd/rcpud/ ./internal/...
+
+execfs:
+	@echo "Building execfs (portable, for Linux testing)..."
+	@mkdir -p bin
+	9c -I/usr/local/plan9/include -DEXECFS_PORTABLE -o bin/execfs.o execfs/execfs.c
+	9l -o bin/execfs bin/execfs.o
 
 clean:
 	@echo "Cleaning..."
@@ -39,10 +45,11 @@ help:
 	@echo "  rcpud       - Build master namespace server"
 	@echo "  drawsrv     - Build draw protocol server (from ~/Repo/drawsrv)"
 	@echo "  tlssrv_o9   - Build TLS server helper (C)"
+	@echo "  execfs      - Build the 9front-side exec service (portable test build)"
 	@echo "  test        - Run tests"
 	@echo "  clean       - Remove built binaries"
 	@echo "  install     - Run rcpud directly"
 	@echo ""
 	@echo "Manual builds:"
-	@echo "  go build -tags rcpud -o rcpud ."
+	@echo "  go build -tags rcpud -o bin/rcpud ./cmd/rcpud"
 	@echo "  cd ~/Repo/drawsrv && go build ./cmd/drawsrv"

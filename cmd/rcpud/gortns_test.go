@@ -329,7 +329,7 @@ func TestGortnReadClosed(t *testing.T) {
 func TestGortnArgFileWrite(t *testing.T) {
 	g := newGortn(nil, "t1", "thought")
 	f := &gortnArgFile{BaseFile: nil, g: g}
-	
+
 	data := []byte("arg")
 	n, err := f.Write(1, 0, data)
 	if err != nil {
@@ -338,7 +338,7 @@ func TestGortnArgFileWrite(t *testing.T) {
 	if n != uint32(len(data)) {
 		t.Errorf("Expected %d bytes written, got %d", len(data), n)
 	}
-	
+
 	// Verify it reached ctl as "exec arg"
 	select {
 	case ctl := <-g.ctl:
@@ -356,7 +356,7 @@ func TestGortnDirCtlWrite(t *testing.T) {
 	root := fs.NewStaticDir(fsys.NewStat("/", user, user, 0755|proto.DMDIR))
 	gm := NewGortnManager(fsys, root, user)
 	f := &gortnDirCtl{BaseFile: nil, gm: gm}
-	
+
 	data := []byte("spawn global-thought")
 	n, err := f.Write(1, 0, data)
 	if err != nil {
@@ -365,7 +365,7 @@ func TestGortnDirCtlWrite(t *testing.T) {
 	if n != uint32(len(data)) {
 		t.Errorf("Expected %d bytes written, got %d", len(data), n)
 	}
-	
+
 	// Check if spawned
 	gm.mu.Lock()
 	found := false
@@ -376,7 +376,7 @@ func TestGortnDirCtlWrite(t *testing.T) {
 		}
 	}
 	gm.mu.Unlock()
-	
+
 	if !found {
 		t.Error("Global spawn command did not spawn an agent")
 	}
@@ -384,25 +384,25 @@ func TestGortnDirCtlWrite(t *testing.T) {
 
 func TestGortnDummyMethods(t *testing.T) {
 	g := newGortn(nil, "t1", "thought")
-	
+
 	// gortnDirCtl
 	dc := &gortnDirCtl{gm: nil}
 	dc.Read(1, 0, 10)
-	
+
 	// gortnCtlFile
 	cf := &gortnCtlFile{g: g}
 	cf.Read(1, 0, 10)
-	
+
 	// gortnInFile
 	inf := &gortnInFile{g: g}
 	inf.Read(1, 0, 10)
-	
+
 	// gortnArgFile
 	af := &gortnArgFile{g: g}
 	if _, err := af.Read(1, 0, 10); err != io.EOF {
 		t.Errorf("Expected EOF on gortnArgFile.Read, got %v", err)
 	}
-	
+
 	// gortnOutFile Open/Clunk
 	of := &gortnOutFile{g: g}
 	if err := of.Open(1, proto.Oread); err != nil {
@@ -436,7 +436,7 @@ func TestHandleSpawnError(t *testing.T) {
 	fsys, _ := fs.NewFS("test", user, 0755)
 	root := fs.NewStaticDir(fsys.NewStat("/", user, user, 0755|proto.DMDIR))
 	gm := NewGortnManager(fsys, root, user)
-	
+
 	// Create a duplicate to trigger error in handleSpawn
 	gm.Spawn("t1.dup", "thought")
 }

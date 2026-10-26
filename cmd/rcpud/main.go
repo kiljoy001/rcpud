@@ -75,10 +75,11 @@ type stdioConn struct {
 
 func (s *stdioConn) Read(b []byte) (int, error)  { return s.ReadCloser.Read(b) }
 func (s *stdioConn) Write(b []byte) (int, error) { return s.WriteCloser.Write(b) }
-func (s *stdioConn) Close() error {
-	s.ReadCloser.Close()
-	return s.WriteCloser.Close()
-}
+
+// Close leaves the process's own stdio alone. A session ending must not close
+// fd 0 or 1 for an inetd-style server, and the old behaviour made handleRcpu's
+// deferred conn.Close() shut down the daemon's stdout.
+func (s *stdioConn) Close() error                       { return nil }
 func (s *stdioConn) LocalAddr() net.Addr                { return &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 func (s *stdioConn) RemoteAddr() net.Addr               { return &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 func (s *stdioConn) SetDeadline(t time.Time) error      { return nil }
@@ -112,51 +113,50 @@ func handleDispatch(args []string) {
 	if len(args) < 1 {
 		log.Fatal("dispatch: missing binary path")
 	}
-	path := args[0]
+
+	path, argv0, cmdArgs := dispatchArgs(args)
 	typ, err := identifyBinary(path)
 	if err != nil {
 		log.Fatalf("dispatch: %v", err)
 	}
 
-	// binfmt_misc with 'P' flag:
-	// args[0] = path/to/binary
-	// args[1] = original argv[0]
-	// args[2...] = original args[1...]
-	argv0 := path
-	cmdArgs := args
-	if len(args) > 1 {
-		argv0 = args[1]
-		cmdArgs = append([]string{argv0}, args[2:]...)
-	}
-
 	switch typ {
 	case BinPlan9:
-		fmt.Printf("DISPATCH: %s (as %s) is a Plan 9 binary -> ROUTE TO CLIENT\n", path, argv0)
+		// The clone file carries one execution per open fid. Write the
+		// request, seek back, then block until the client reports a status.
 		nsDir := os.Getenv("NAMESPACE")
 		if nsDir == "" {
 			log.Fatalf("dispatch: no NAMESPACE defined (ensure rcpud is running the shell)")
 		}
-		reqPath := filepath.Join(nsDir, "srv", "exec", "request")
-		waitPath := filepath.Join(nsDir, "srv", "exec", "wait")
-
-		data := strings.Join(cmdArgs, "\x00")
-		if err := os.WriteFile(reqPath, []byte(data), 0600); err != nil {
-			log.Fatalf("dispatch: failed to write to %s: %v", reqPath, err)
-		}
-
-		// BLOCK until the remote execution finishes
-		statusData, err := os.ReadFile(waitPath)
+		clonePath := filepath.Join(nsDir, "srv", "exec", "clone")
+		f, err := os.OpenFile(clonePath, os.O_RDWR, 0)
 		if err != nil {
-			log.Fatalf("dispatch: failed to read from %s: %v", waitPath, err)
+			log.Fatalf("dispatch: open %s: %v", clonePath, err)
 		}
-		var exitCode int
-		fmt.Sscanf(string(statusData), "%d", &exitCode)
-		os.Exit(exitCode)
+		defer f.Close()
+
+		// path \0 argv0 \0 arg1 ...\n — the path is what the daemon stages.
+		req := append([]string{path, argv0}, cmdArgs...)
+		if _, err := f.WriteAt([]byte(strings.Join(req, "\x00")+"\n"), 0); err != nil {
+			log.Fatalf("dispatch: write request: %v", err)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			log.Fatalf("dispatch: seek: %v", err)
+		}
+		buf := make([]byte, 256)
+		n, err := f.Read(buf)
+		if n == 0 {
+			log.Fatalf("dispatch: no status from client: %v", err)
+		}
+		code, err := parseExecStatus(string(buf[:n]))
+		if err != nil {
+			log.Printf("dispatch: %v", err)
+			os.Exit(127)
+		}
+		os.Exit(code)
 
 	case BinElf:
-		fmt.Printf("DISPATCH: %s (as %s) is a Linux ELF binary -> EXEC NATIVELY\n", path, argv0)
-		err := syscall.Exec(path, cmdArgs, os.Environ())
-		if err != nil {
+		if err := syscall.Exec(path, append([]string{argv0}, cmdArgs...), os.Environ()); err != nil {
 			log.Fatalf("dispatch native exec: %v", err)
 		}
 	default:
@@ -164,7 +164,42 @@ func handleDispatch(args []string) {
 	}
 }
 
+// dispatchArgs works out which argument is the binary and rebuilds argv.
+//
+// binfmt_misc hands the interpreter two shapes depending on whether the 'P'
+// flag is set in the registration:
+//
+//	[argv0, filename, arg1, ...]   with P
+//	[filename, arg1, ...]          without P
+//
+// Older kernels documented the P shape the other way round, so accept both:
+// the binary is the first argument that exists as a file.
+func dispatchArgs(args []string) (path, argv0 string, rest []string) {
+	idx := 0
+	if _, err := os.Stat(args[0]); err != nil && len(args) > 1 {
+		if _, err := os.Stat(args[1]); err == nil {
+			idx = 1
+		}
+	}
+
+	path = args[idx]
+	if idx == 1 {
+		// [argv0, filename, args...]
+		return path, args[0], args[2:]
+	}
+	// [filename, argv0, args...] when P passed argv0 through, else
+	// [filename, args...].
+	if len(args) > 1 {
+		return path, args[1], args[2:]
+	}
+	return path, filepath.Base(path), nil
+}
+
 var globalLogMgr *LogManager
+
+// stdioConnFunc lets tests supply a session over in-memory pipes instead of
+// swapping os.Stdin and os.Stdout underneath a running server.
+var stdioConnFunc = func() net.Conn { return &stdioConn{os.Stdin, os.Stdout} }
 
 // run is extracted from main so tests can exercise the full setup without log.Fatal.
 func run(listenAddr string, mounts []mountSpec) error {
@@ -205,7 +240,7 @@ func run(listenAddr string, mounts []mountSpec) error {
 			go func(c net.Conn) { handleRcpu(c, dom, mounts) }(conn)
 		}
 	} else {
-		handleRcpu(&stdioConn{os.Stdin, os.Stdout}, dom, mounts)
+		handleRcpu(stdioConnFunc(), dom, mounts)
 	}
 	return nil
 }
@@ -238,19 +273,46 @@ func (m *mountsFlag) Set(v string) error {
 	return nil
 }
 
+// parseScript reads the leading variable assignments from the script that
+// 9front's rcpu sends. The payload is not a plain environment block: after
+// "dir=…" and "cmd=…" it contains the definition of the server function and a
+// final call to it. Stop at the first line that is not an assignment.
 func parseScript(script []byte) map[string]string {
 	env := make(map[string]string)
 	for _, line := range strings.Split(string(script), "\n") {
-		if strings.Contains(line, "=") {
-			parts := strings.SplitN(line, "=", 2)
-			env[strings.TrimSpace(parts[0])] = strings.Trim(strings.TrimSpace(parts[1]), "'\"")
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
+		i := strings.IndexByte(line, '=')
+		if i <= 0 || !validScriptKey(line[:i]) {
+			break
+		}
+		env[strings.TrimSpace(line[:i])] = strings.Trim(strings.TrimSpace(line[i+1:]), "'\"")
 	}
 	return env
 }
 
+// validScriptKey reports whether s is an rc variable name.
+func validScriptKey(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r == '_' || r == '*' {
+			continue
+		}
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 var (
-	wrapTlsPskFunc        func(net.Conn, []byte) (net.Conn, error) = func(raw net.Conn, secret []byte) (net.Conn, error) {
+	wrapTlsPskFunc func(net.Conn, []byte) (net.Conn, error) = func(raw net.Conn, secret []byte) (net.Conn, error) {
 		return wrapTlsPsk(raw, secret)
 	}
 	new9PClientFunc       = client.NewClient
@@ -305,8 +367,9 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 		return
 	}
 
-	// Initialize Smart Execution Manager
-	execMgr := NewSmartExecManager(cl)
+	// One router per session: it stages executables into this client's
+	// namespace and drives the client's execfs.
+	execMgr := NewExecRouter(cl)
 
 	// Build local namespace with virtual dev/cons proxy
 	nsFS, nsRoot := setupNamespace(cl, authedUser, execMgr, globalLogMgr)
@@ -330,7 +393,7 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 		return
 	}
 	defer ln.Close()
-	defer os.RemoveAll(filepath.Dir(sockPath))
+	defer removeUnix9PServerDir(sockPath)
 
 	nsDir, fuseNs, err := mountFUSEFunc(sockPath)
 	if err != nil {
@@ -345,14 +408,14 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 	}()
 
 	// Determine shell
-	shellPath := resolveShell(clientEnv)
+	argv := shellArgv(clientEnv)
 
-	launchShell(authedUser, hname, shellPath, clientEnv, nsRoot, noteCh, nsDir)
+	launchShell(authedUser, hname, argv, clientEnv, nsRoot, noteCh, nsDir)
 }
 
 var openPtyFunc = openPty
 
-func launchShell(authedUser, hname, shellPath string, clientEnv map[string]string, nsRoot *fs.StaticDir, noteCh chan string, nsDir string) {
+func launchShell(authedUser, hname string, argv []string, clientEnv map[string]string, nsRoot *fs.StaticDir, noteCh chan string, nsDir string) {
 	// Try pty for job control. Fall back to direct cons if it fails.
 	ptyM, slaveName, err := openPtyFunc()
 	if err == nil {
@@ -375,7 +438,7 @@ func launchShell(authedUser, hname, shellPath string, clientEnv map[string]strin
 		}
 		if err == nil {
 			defer slave.Close()
-			runShellPty(ptyM, slave, getConsFile(nsRoot), noteCh, authedUser, hname, shellPath, clientEnv, nsDir)
+			runShellPty(ptyM, slave, getConsFile(nsRoot), noteCh, authedUser, hname, argv, clientEnv, nsDir)
 			return
 		}
 		log.Printf("Pty slave open failed (%v), falling back to direct cons", err)
@@ -383,10 +446,10 @@ func launchShell(authedUser, hname, shellPath string, clientEnv map[string]strin
 	}
 
 	log.Printf("Using direct console (no pty - job control unavailable)")
-	runShellDirect(getConsFile(nsRoot), noteCh, authedUser, hname, shellPath, clientEnv, nsDir)
+	runShellDirect(getConsFile(nsRoot), noteCh, authedUser, hname, argv, clientEnv, nsDir)
 }
 
-func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager, logMgr *LogManager) (*fs.FS, *fs.StaticDir) {
+func setupNamespace(cl *client.Client, user string, execMgr *ExecRouter, logMgr *LogManager) (*fs.FS, *fs.StaticDir) {
 	nsFS, nsRoot := fs.NewFS(user, user, 0755)
 
 	// Add /log virtual file
@@ -394,11 +457,10 @@ func setupNamespace(cl *client.Client, user string, execMgr *SmartExecManager, l
 		nsRoot.AddChild(newLogFile(user, user, logMgr))
 	}
 
-	// Add /srv/exec/request virtual file for the Smart Dispatcher
+	// /srv/exec/clone routes Plan 9 binaries back to the client.
 	srvDir := fs.NewStaticDir(nsFS.NewStat("srv", user, user, 0755|proto.DMDIR))
 	execDir := fs.NewStaticDir(nsFS.NewStat("exec", user, user, 0755|proto.DMDIR))
-	execDir.AddChild(newExecRequestFile(user, user, execMgr))
-	execDir.AddChild(newExecWaitFile(user, user, execMgr))
+	execDir.AddChild(newExecCloneFile(user, user, execMgr))
 	srvDir.AddChild(execDir)
 	nsRoot.AddChild(srvDir)
 
@@ -469,10 +531,11 @@ func monitorNotes(r io.ReaderAt) chan string {
 }
 
 func startUnix9PServer(nsFS *fs.FS, user string) (string, net.Listener, error) {
-	sockDir, _ := os.MkdirTemp("", "o9.sock.*")
+	sockDir, _ := os.MkdirTemp("", unix9PServerPrefix+"*")
 	sockPath := filepath.Join(sockDir, "o9.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		os.RemoveAll(sockDir)
 		return "", nil, err
 	}
 	go func() {
@@ -485,6 +548,22 @@ func startUnix9PServer(nsFS *fs.FS, user string) (string, net.Listener, error) {
 		}
 	}()
 	return sockPath, ln, nil
+}
+
+// unix9PServerPrefix marks the temporary directory that startUnix9PServer owns.
+const unix9PServerPrefix = "o9.sock."
+
+// removeUnix9PServerDir removes the socket directory, but only when it is one
+// this process created. handleRcpu once did RemoveAll(filepath.Dir(sockPath))
+// unconditionally, which erased all of /tmp whenever a mock or an unusual
+// listen path pointed outside the temporary directory.
+func removeUnix9PServerDir(sockPath string) {
+	dir := filepath.Dir(sockPath)
+	if !strings.HasPrefix(filepath.Base(dir), unix9PServerPrefix) {
+		os.Remove(sockPath)
+		return
+	}
+	os.RemoveAll(dir)
 }
 
 func mountFUSE(sockPath string) (string, *exec.Cmd, error) {
@@ -531,24 +610,75 @@ func readClientEnv(r io.Reader) (map[string]string, error) {
 		clientEnv = parseScript(scriptBuf)
 	}
 	if dir, ok := clientEnv["dir"]; ok && dir != "" {
-		if _, err := os.Stat(dir); err != nil {
-			delete(clientEnv, "dir")
-		}
+		clientEnv["dir"] = dir
 	}
 	return clientEnv, nil
 }
 
 func resolveShell(env map[string]string) string {
-	shellPath := "/usr/local/bin/rc"
-	if c, ok := env["cmd"]; ok && c != "" && c != "()" {
-		shellPath = c
+	return shellArgv(env)[0]
+}
+
+// plan9Root is the plan9port installation the session runs tools from.
+func plan9Root() string {
+	if p := os.Getenv("PLAN9"); p != "" {
+		return p
 	}
-	return shellPath
+	return "/usr/local/plan9"
+}
+
+// defaultShell is plan9port's rc. The daemon cannot assume /usr/local/bin/rc:
+// plan9port installs into $PLAN9/bin.
+func defaultShell() string {
+	return filepath.Join(plan9Root(), "bin", "rc")
+}
+
+// shellArgv returns the command to run for the session. 9front's rcpu sends
+// cmd as an rc word list, e.g. "()" or "(rc -lc 'make check')".
+func shellArgv(env map[string]string) []string {
+	if argv := rcWordList(env["cmd"]); len(argv) > 0 {
+		return argv
+	}
+	return []string{defaultShell(), "-li"}
+}
+
+// rcWordList decodes the word list printed by rc's whatis: "()", "(rc -lc x)"
+// or a bare word. Single quotes group words.
+func rcWordList(v string) []string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "()" {
+		return nil
+	}
+	v = strings.TrimPrefix(v, "(")
+	v = strings.TrimSuffix(v, ")")
+	var (
+		out []string
+		cur strings.Builder
+	)
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	quoted := false
+	for _, r := range v {
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case !quoted && (r == ' ' || r == '\t'):
+			flush()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return out
 }
 func runShellPty(ptyM, slave *os.File, consFile *client.File, noteCh chan string,
-	authedUser, hname, shellPath string, clientEnv map[string]string, nsDir string) {
+	authedUser, hname string, argv []string, clientEnv map[string]string, nsDir string) {
 
-	cmd := prepareShellCmd(shellPath, authedUser, hname, nsDir, slave, clientEnv, "plan9")
+	cmd := prepareShellCmd(argv, authedUser, hname, nsDir, slave, clientEnv, "plan9")
 
 	if err := cmd.Start(); err != nil {
 		log.Printf("Failed to start shell: %v", err)
@@ -572,15 +702,17 @@ func runShellPty(ptyM, slave *os.File, consFile *client.File, noteCh chan string
 	log.Printf("Session closed for %s", authedUser)
 }
 
-func prepareShellCmd(shellPath, authedUser, hname, nsDir string, slave *os.File, clientEnv map[string]string, term string) *exec.Cmd {
-	var cmd *exec.Cmd
-	if c, ok := clientEnv["cmd"]; ok && c != "" && c != "()" {
-		cmd = exec.Command(shellPath)
-	} else {
-		cmd = exec.Command(shellPath, "-li")
-	}
+func prepareShellCmd(argv []string, authedUser, hname, nsDir string, slave *os.File, clientEnv map[string]string, term string) *exec.Cmd {
+	cmd := exec.Command(argv[0], argv[1:]...)
 	if d, ok := clientEnv["dir"]; ok && d != "" {
-		cmd.Dir = d
+		// The client's working directory is a 9front path. It resolves
+		// inside the session namespace (nsDir), not on the Linux root.
+		for _, cand := range []string{filepath.Join(nsDir, d), d} {
+			if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
+				cmd.Dir = cand
+				break
+			}
+		}
 	}
 	cmd.Stdin = slave
 	cmd.Stdout = slave
@@ -644,7 +776,7 @@ func relayNotes(noteCh chan string, cmd *exec.Cmd) {
 }
 
 func runShellDirect(consFile *client.File, noteCh chan string,
-	authedUser, hname, shellPath string, clientEnv map[string]string, nsDir string) {
+	authedUser, hname string, argv []string, clientEnv map[string]string, nsDir string) {
 
 	consPath := filepath.Join(nsDir, "dev/cons")
 	consIO, err := os.OpenFile(consPath, os.O_RDWR, 0)
@@ -654,7 +786,7 @@ func runShellDirect(consFile *client.File, noteCh chan string,
 	}
 	defer consIO.Close()
 
-	cmd := prepareShellCmd(shellPath, authedUser, hname, nsDir, consIO, clientEnv, "")
+	cmd := prepareShellCmd(argv, authedUser, hname, nsDir, consIO, clientEnv, "")
 
 	log.Printf("Starting shell for %s on %s (direct cons)", authedUser, hname)
 	if err := cmd.Run(); err != nil {
