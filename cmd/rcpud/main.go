@@ -89,6 +89,9 @@ func (s *stdioConn) SetWriteDeadline(t time.Time) error { return nil }
 var stripANSI bool
 var drawsrvAddr string
 var dispatchMode bool
+var graphicsEnabled bool
+var graphicsCmd string
+var p9wlPath string
 
 func main() {
 	listenAddr := flag.String("l", "", "Listen address. If empty, use stdio.")
@@ -97,6 +100,9 @@ func main() {
 	flag.StringVar(&drawsrvAddr, "drawsrv", "", "drawsrv TCP address (e.g. :17029) for framebuffer export")
 	flag.Var(&mountFlags, "mount", "Directory to serve: path or name=path (repeatable)")
 	flag.BoolVar(&dispatchMode, "dispatch", false, "Run in smart execution dispatcher mode")
+	flag.BoolVar(&graphicsEnabled, "graphics", false, "Serve the session namespace to a local p9wl compositor")
+	flag.StringVar(&graphicsCmd, "graphics-cmd", "", "Program to run inside the compositor (e.g. foot)")
+	flag.StringVar(&p9wlPath, "p9wl", "p9wl", "Path to the p9wl binary")
 	flag.Parse()
 
 	if dispatchMode {
@@ -385,6 +391,21 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 
 	// Auto-mount plan9port if installed
 	addPlan9Port(nsRoot, authedUser)
+
+	// The display half rides on this session: expose the client's draw and
+	// input files, serve them on loopback, and start the compositor. This runs
+	// before the FUSE mount so the shell sees the same devices.
+	if graphicsEnabled {
+		addRemoteDevices(cl, nsFS, nsRoot, authedUser)
+		if gfx, err := startGraphicsProxy(nsFS); err == nil {
+			defer gfx.Close()
+			if err := gfx.Launch(p9wlPath, graphicsCmd); err != nil {
+				log.Printf("[graphics] %v", err)
+			}
+		} else {
+			log.Printf("[graphics] %v", err)
+		}
+	}
 
 	// Start local 9P server (FUSE-accessible)
 	sockPath, ln, err := startUnix9PServerFunc(nsFS, authedUser)

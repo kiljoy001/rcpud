@@ -56,6 +56,15 @@ rcpu -h <linux_ip> -u <user>
 The session starts plan9port's `rc` (from `$PLAN9/bin/rc`, default
 `/usr/local/plan9/bin/rc`) with the 9front namespace mounted at `$NAMESPACE`.
 
+Add a display to the same session with one flag:
+
+```sh
+./bin/rcpud -l :17019 -graphics -graphics-cmd foot
+```
+
+That needs a `p9wl` binary on `PATH` (or `-p9wl <path>`). See
+[Display](#display-one-session-not-two).
+
 ## Smart execution
 
 Run a Plan 9 binary from the Linux shell and it executes on 9front:
@@ -140,6 +149,9 @@ echo 'execfs &' >> /lib/profile
 | `-mount <path>` | Serve a local directory at `/<name>`. `path` or `name=path`, repeatable. | none |
 | `-no-strip` | Do not strip ANSI escape sequences from the shell stream. | `false` |
 | `-drawsrv <addr>` | Enable local `/dev/fb/data` export (see below). | `""` |
+| `-graphics` | Serve the session namespace to a local p9wl compositor. | `false` |
+| `-graphics-cmd <cmd>` | Program to run inside the compositor (e.g. `foot`). | none |
+| `-p9wl <path>` | Path to the p9wl binary. | `p9wl` |
 | `-dispatch` | binfmt_misc handler mode. Not for direct use. | `false` |
 
 Mounts appear at the namespace root as `/scott`, `/work`, and so on, alongside
@@ -171,7 +183,38 @@ the client's own tree.
 | Framebuffer desktop forwarding | separate project, see below |
 | systemd unit | not yet |
 
-### Display
+### Display: one session, not two
+
+`-graphics` makes the display ride on the session that is already open:
+
+```
+9front                                    Linux
+  exportfs -r /dev                        rcpud -graphics -graphics-cmd foot
+        ▲                                   ├─ shell (rcpu, TLS-PSK)
+        │                                   ├─ session namespace (go9p)
+        └───────── one TLS-PSK 9P ──────────┤     ├─ /draw, /kbd, /mouse, /snarf
+                                              │     │    (proxied from /dev)
+                                              │     └─ /srv/exec/clone
+                                              └─ p9wl ── plain 9P ──┘
+                                                    (loopback)
+```
+
+The compositor is still p9wl, because its Wayland side is wlroots. What it no
+longer does is open its own connection: rcpud proxies the client's `/dev/draw`
+(and `kbd`, `mouse`, `snarf`, `wctl`, `winname`) into the session namespace and
+serves that on loopback, so the compositor attaches to the *same*
+authenticated namespace as the shell. No second login, no second export, no
+certificate to copy.
+
+The loopback listener is unauthenticated by design — any local process can
+attach while the session lives. It is a per-user trust boundary, but worth
+knowing.
+
+`TestGraphicsProxyCarriesRealP9WL` runs the real p9wl binary through the proxy
+against a fake 9front and decodes the result: it is the test that keeps the two
+halves honest about the protocol.
+
+### The display codec
 
 `pkg/p9wl` is a Go port of the portable half of
 [p9wl](https://github.com/maksym-radziwill/p9wl): the Plan 9 compressed image

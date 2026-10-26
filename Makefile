@@ -22,7 +22,7 @@ tlssrv_o9: tlssrv_o9.c stubs_o9.c
 
 test: execfs
 	@echo "Running tests..."
-	go test -tags rcpud -count=1 ./cmd/rcpud/ ./internal/...
+	go test -tags rcpud -count=1 ./cmd/rcpud/ ./internal/... ./pkg/...
 
 p9encode:
 	@echo "Building p9encode..."
