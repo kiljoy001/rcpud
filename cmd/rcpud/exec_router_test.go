@@ -306,3 +306,31 @@ func TestParseExecStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestExecCloneFileClunkReleasesState(t *testing.T) {
+	cl, _ := newClientNamespace(t, 3)
+	router := NewExecRouter(cl)
+	f := newExecCloneFile("scott", "scott", router)
+
+	const fid = 11
+	if err := f.Open(fid, proto.Owrite); err != nil {
+		t.Fatal(err)
+	}
+	prog := writeScript(t, "exit 3")
+	if _, err := f.Write(fid, 0, encodeExecRequest(prog, []string{"prog"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Read(fid, 0, 64); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if err := f.Clunk(fid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Read(fid, 0, 64); err == nil {
+		t.Fatal("expected an error reading a clunked fid")
+	}
+	// Clunk twice must not panic.
+	if err := f.Clunk(fid); err != nil {
+		t.Fatal(err)
+	}
+}
