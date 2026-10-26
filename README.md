@@ -171,11 +171,28 @@ the client's own tree.
 | Framebuffer desktop forwarding | separate project, see below |
 | systemd unit | not yet |
 
-### drawsrv
+### Display
 
-`drawsrv` forwards a Linux desktop to 9front over the wsysmsg draw protocol.
-It is a separate daemon. `-drawsrv` in this tree only enables the local
-`/dev/fb/data` 9P file over DRM or `/dev/fb0`; it does not connect to drawsrv.
+`internal/p9wl` is a Go port of the portable half of
+[p9wl](https://github.com/maksym-radziwill/p9wl): the Plan 9 compressed image
+codec, adaptive tile and alpha-delta encoding, the `/dev/draw` command
+protocol, FFT phase-correlation scroll detection, and iounit-bounded batching.
+
+The Go encoder is byte-identical to the reference implementation, checked by
+golden vectors generated from p9wl's `draw/compress.c`
+(`internal/p9wl/testdata/gen_golden.c`). Scroll detection recovers synthetic
+translations exactly and runs in about 7 ms for a 256×256 region on this
+machine, inside the paper's 5–10 ms budget.
+
+What is *not* ported is the compositor: p9wl's Wayland half is wlroots, and
+reimplementing it would be the moving-target problem the paper argues against.
+A frame source is still needed — p9wl itself, a screen capture, or anything
+that can produce RGBA frames — and the session does not yet expose a draw sink.
+See `internal/p9wl/doc.go`.
+
+`drawsrv` (wsysmsg desktop forwarding) is a separate project. `-drawsrv` in
+this tree only enables the local `/dev/fb/data` 9P file over DRM or `/dev/fb0`;
+it does not connect to drawsrv.
 
 ## Tests
 
