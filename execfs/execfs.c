@@ -134,6 +134,29 @@ startrun(Run *run)
 	run->started = 1;
 }
 
+/*
+ * waitpidfor returns the Waitmsg for one child.
+ *
+ * plan9port has waitfor(pid). 9front does not, but its lib9p forks a process
+ * per request, so a plain wait() in this process only ever sees our own child.
+ */
+static Waitmsg*
+waitpidfor(int pid)
+{
+#ifdef EXECFS_PORTABLE
+	return waitfor(pid);
+#else
+	Waitmsg *w;
+
+	for(;;) {
+		w = wait();
+		if(w == nil || w->pid == pid)
+			return w;
+		free(w);
+	}
+#endif
+}
+
 static void
 waitrun(Run *run)
 {
@@ -155,7 +178,7 @@ waitrun(Run *run)
 	 * waitfor, not wait: concurrent request threads may be waiting for
 	 * different children, and a shared reap would steal statuses.
 	 */
-	w = waitfor(run->pid);
+	w = waitpidfor(run->pid);
 	if(w == nil) {
 		snprint(run->status, sizeof run->status, "fail wait: %r\n");
 		return;
@@ -299,7 +322,7 @@ threadmain(int argc, char **argv)
 	 * plan9port it creates a unix socket in $NAMESPACE and returns, so main
 	 * has to be allowed to exit while the serve thread keeps running.
 	 */
+	/* 9front serves inside this call; plan9port returns and needs the exit. */
 	threadpostmountsrv(&fs, srvname, mtpt, MREPL | MCREATE);
-	threadexits(0);	/* 9front serves above; plan9port returns here */
 	threadexits(0);
 }

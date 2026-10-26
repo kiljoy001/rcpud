@@ -234,3 +234,27 @@ func itoa(i int) string {
 	}
 	return string(b)
 }
+
+func TestExecfsReportsSignals(t *testing.T) {
+	cl, done := startExecfs(t)
+	defer done()
+
+	prog := writeScript(t, "kill -TERM $$")
+
+	f, err := cl.Open("clone", proto.Ordwr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if _, err := f.Write(encodeExecRequest(prog, []string{"prog"})); err != nil {
+		t.Fatal(err)
+	}
+	_, err = readExecStatus(f)
+	if err == nil {
+		t.Fatal("expected a signal error")
+	}
+	if !strings.Contains(err.Error(), "signal") && !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

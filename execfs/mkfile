@@ -1,0 +1,7 @@
+</$objtype/mkfile
+
+TARG=execfs
+OFILES=\
+	execfs.$O\
+
+</$objtype/mkfile
