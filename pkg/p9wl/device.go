@@ -18,12 +18,13 @@ import (
 type Device struct {
 	images  map[uint32]*Frame
 	rects   map[uint32]Rect
+	repl    map[uint32]bool
 	Flushes int
 }
 
 // NewDevice returns an empty device.
 func NewDevice() *Device {
-	return &Device{images: map[uint32]*Frame{}, rects: map[uint32]Rect{}}
+	return &Device{images: map[uint32]*Frame{}, rects: map[uint32]Rect{}, repl: map[uint32]bool{}}
 }
 
 // Image returns the pixels of an allocated image, or nil.
@@ -53,8 +54,20 @@ func (d *Device) Apply(cmds []byte) error {
 			if r.MaxX <= r.MinX || r.MaxY <= r.MinY {
 				return fmt.Errorf("p9wl: bad allocate rectangle %v", r)
 			}
-			d.images[id] = NewFrame(r.MaxX-r.MinX, r.MaxY-r.MinY)
+			img := NewFrame(r.MaxX-r.MinX, r.MaxY-r.MinY)
+			// The allocation carries an initial colour. For 32-bit channels
+			// it is XRGB32 in little-endian order; for 1-bit masks any
+			// non-zero value means opaque.
+			color := binary.LittleEndian.Uint32(b[47:])
+			if color != 0 {
+				px := [4]byte{byte(color), byte(color >> 8), byte(color >> 16), byte(color >> 24)}
+				for i := 0; i+4 <= len(img.Pix); i += 4 {
+					copy(img.Pix[i:i+4], px[:])
+				}
+			}
+			d.images[id] = img
 			d.rects[id] = r
+			d.repl[id] = b[14] != 0
 			i += 51
 
 		case 'd':
@@ -62,9 +75,12 @@ func (d *Device) Apply(cmds []byte) error {
 				return fmt.Errorf("p9wl: short draw at %d", i)
 			}
 			b := cmds[i:]
-			dst := d.images[binary.LittleEndian.Uint32(b[1:])]
-			src := d.images[binary.LittleEndian.Uint32(b[5:])]
-			mask := d.images[binary.LittleEndian.Uint32(b[9:])]
+			dstID := binary.LittleEndian.Uint32(b[1:])
+			srcID := binary.LittleEndian.Uint32(b[5:])
+			maskID := binary.LittleEndian.Uint32(b[9:])
+			dst := d.images[dstID]
+			src := d.images[srcID]
+			mask := d.images[maskID]
 			if dst == nil || src == nil || mask == nil {
 				return fmt.Errorf("p9wl: draw references an unallocated image")
 			}
@@ -76,7 +92,7 @@ func (d *Device) Apply(cmds []byte) error {
 			}
 			sx := int(int32(binary.LittleEndian.Uint32(b[29:])))
 			sy := int(int32(binary.LittleEndian.Uint32(b[33:])))
-			if err := composite(dst, src, mask, r, sx, sy); err != nil {
+			if err := composite(dst, src, mask, d.repl[srcID], d.repl[maskID], r, sx, sy); err != nil {
 				return err
 			}
 			i += 45
@@ -149,21 +165,29 @@ func putTile(img *Frame, raw []byte, r Rect, w, h int) error {
 
 // composite draws src through mask into dst. A pixel is written when the mask
 // alpha is non-zero, which is how the alpha-delta path works.
-func composite(dst, src, mask *Frame, r Rect, sx, sy int) error {
+func composite(dst, src, mask *Frame, srcRepl, maskRepl bool, r Rect, sx, sy int) error {
 	for y := r.MinY; y < r.MaxY; y++ {
 		for x := r.MinX; x < r.MaxX; x++ {
 			mx, my := x-r.MinX+sx, y-r.MinY+sy
+			// A replicated image (a 1x1 colour or mask) applies everywhere.
+			if maskRepl {
+				mx, my = 0, 0
+			}
 			if mx < 0 || my < 0 || mx >= mask.W || my >= mask.H {
-				return fmt.Errorf("p9wl: mask origin outside image")
+				return fmt.Errorf("p9wl: mask origin (%d,%d) outside %dx%d image", mx, my, mask.W, mask.H)
 			}
 			mi := (my*mask.W + mx) * 4
 			if mask.Pix[mi+3] == 0 {
 				continue
 			}
-			if mx >= src.W || my >= src.H {
+			px, py := x-r.MinX+sx, y-r.MinY+sy
+			if srcRepl {
+				px, py = 0, 0
+			}
+			if px < 0 || py < 0 || px >= src.W || py >= src.H {
 				return fmt.Errorf("p9wl: source origin outside image")
 			}
-			si := (my*src.W + mx) * 4
+			si := (py*src.W + px) * 4
 			di := (y*dst.W + x) * 4
 			copy(dst.Pix[di:di+4], src.Pix[si:si+4])
 		}

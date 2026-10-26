@@ -252,3 +252,35 @@ func TestScreenRejectsWrongSize(t *testing.T) {
 		t.Fatal("expected an error for a mismatched frame")
 	}
 }
+
+func TestDeviceReplicationAndAllocColour(t *testing.T) {
+	d := NewDevice()
+	// A 4x4 destination allocated red (0xAARRGGBB little-endian in memory).
+	if err := d.Apply(AppendAlloc(nil, 1, 0, 0, ChanXRGB32, false,
+		Rect{0, 0, 4, 4}, Rect{0, 0, 4, 4}, 0xFF0000FF)); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Image(1).Pix[:4]; got[0] != 0xFF || got[1] != 0x00 || got[2] != 0x00 {
+		t.Fatalf("alloc colour = %x, want ff0000", got)
+	}
+
+	// A 1x1 replicated white mask covers the whole destination.
+	if err := d.Apply(AppendAlloc(nil, 2, 0, 0, ChanGREY1, true,
+		Rect{0, 0, 1, 1}, Rect{0, 0, 1, 1}, 0xFFFFFFFF)); err != nil {
+		t.Fatal(err)
+	}
+	// A 1x1 replicated green source used for a fill.
+	if err := d.Apply(AppendAlloc(nil, 3, 0, 0, ChanXRGB32, true,
+		Rect{0, 0, 1, 1}, Rect{0, 0, 1, 1}, 0xFF00FF00)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Apply(AppendDraw(nil, 1, 3, 2, Rect{0, 0, 4, 4}, Point{0, 0}, Point{0, 0})); err != nil {
+		t.Fatalf("replicated draw: %v", err)
+	}
+	px := d.Image(1).Pix
+	for i := 0; i+4 <= len(px); i += 4 {
+		if px[i] != 0x00 || px[i+1] != 0xFF || px[i+2] != 0x00 {
+			t.Fatalf("pixel %d = %x, want 00ff00", i/4, px[i:i+4])
+		}
+	}
+}
