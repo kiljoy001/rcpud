@@ -26,6 +26,7 @@ import (
 func newWritableFS(t *testing.T, user string) (*fs.FS, *fs.StaticDir) {
 	t.Helper()
 	f, root := fs.NewFS(user, user, 0755,
+		fs.IgnorePermissions(),
 		fs.WithCreateFile(fs.CreateStaticFile),
 		fs.WithCreateDir(fs.CreateStaticDir),
 	)

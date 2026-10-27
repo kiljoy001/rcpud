@@ -103,6 +103,7 @@ func main() {
 	flag.BoolVar(&graphicsEnabled, "graphics", false, "Serve the session namespace to a local p9wl compositor")
 	flag.StringVar(&graphicsCmd, "graphics-cmd", "", "Program to run inside the compositor (e.g. foot)")
 	flag.StringVar(&p9wlPath, "p9wl", "p9wl", "Path to the p9wl binary")
+	flag.StringVar(&factotumDir, "factotum", "", "Use an already-mounted factotum directory instead of $NAMESPACE/factotum")
 	flag.Parse()
 
 	if dispatchMode {
@@ -471,7 +472,10 @@ func launchShell(authedUser, hname string, argv []string, clientEnv map[string]s
 }
 
 func setupNamespace(cl *client.Client, user string, execMgr *ExecRouter, logMgr *LogManager) (*fs.FS, *fs.StaticDir) {
-	nsFS, nsRoot := fs.NewFS(user, user, 0755)
+	// The session filesystem is a view, not an authority: the client's own
+	// exportfs decides access to its files. Enforcing mode bits here would
+	// reject devdraw's 0600 devices even though the session user owns them.
+	nsFS, nsRoot := fs.NewFS(user, user, 0755, fs.IgnorePermissions())
 
 	// Add /log virtual file
 	if logMgr != nil {

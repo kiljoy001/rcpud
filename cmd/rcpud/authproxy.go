@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -24,7 +26,20 @@ func (e *exactReader) Read(p []byte) (int, error) {
 	return io.ReadFull(e.r, p)
 }
 
-var openFactotum = libauth.OpenRPC
+var openFactotum = openFactotumRPC
+
+// factotumDir, when set, is an already-mounted factotum directory. Reading
+// <dir>/rpc is the same interface libauth would mount from $NAMESPACE, but it
+// lets the daemon use a factotum whose keys live in another process (for
+// example one mounted with 9pfuse) instead of requiring a 9P socket.
+var factotumDir string
+
+func openFactotumRPC() (io.ReadWriteCloser, error) {
+	if factotumDir != "" {
+		return os.OpenFile(filepath.Join(factotumDir, "rpc"), os.O_RDWR, 0)
+	}
+	return libauth.OpenRPC()
+}
 
 // proxyAuth is a drop-in replacement for libauth.Proxy that fixes
 // the phase-read bug: in ARphase, it reads EXACTLY the number of bytes

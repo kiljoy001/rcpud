@@ -101,7 +101,10 @@ func (f *mountFile) Parent() fs.Dir                { return nil }
 
 func (f *mountFile) Open(fid uint64, mode proto.Mode) error {
 	flags := os.O_RDONLY
-	if mode&proto.Owrite != 0 {
+	switch mode & 3 {
+	case proto.Owrite:
+		flags = os.O_WRONLY
+	case proto.Ordwr:
 		flags = os.O_RDWR
 	}
 	file, err := os.OpenFile(f.path, flags, 0)
