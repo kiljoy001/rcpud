@@ -260,6 +260,29 @@ See `pkg/p9wl/doc.go`.
 this tree only enables the local `/dev/fb/data` 9P file over DRM or `/dev/fb0`;
 it does not connect to drawsrv.
 
+## Testing against 9front
+
+`util/9front-vm.sh` boots a 9front VM and brings it to a rio desktop, which is
+the display end of the rcpu session (p9wl needs a rio window to take over;
+drawterm does not provide one).
+
+```sh
+./util/9front-vm.sh            # QEMU window on $DISPLAY
+./util/9front-vm.sh --vnc      # then: remmina -c vnc://127.0.0.1:5902
+```
+
+The image defaults to `~/VMs/9front.raw`. Inside the VM, log in as `glenda`
+and, with rcpud running on the host:
+
+```sh
+rcpu -h 10.0.2.2 -u scott
+```
+
+The host is always `10.0.2.2` from the guest (QEMU user networking). The script
+drives the console for you because 9front needs `aux/realemu` running before
+`aux/vga` can program a VESA mode; without that, `#i` has no framebuffer and
+rio fails.
+
 ## Tests
 
 ```sh
