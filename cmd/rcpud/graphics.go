@@ -30,6 +30,7 @@ type graphicsService struct {
 	ln   net.Listener
 	cmd  *exec.Cmd
 	addr string
+	reg  *handleRegistry
 
 	mu    sync.Mutex
 	procs []*exec.Cmd
@@ -42,12 +43,12 @@ type graphicsService struct {
 // attach to the client's draw device through it while the session lives. That
 // is the same trust boundary as a per-user 9P service, but it is a deliberate
 // choice, not an accident.
-func startGraphicsProxy(nsFS *fs.FS) (*graphicsService, error) {
+func startGraphicsProxy(nsFS *fs.FS, reg *handleRegistry) (*graphicsService, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("graphics: listen: %w", err)
 	}
-	g := &graphicsService{ln: ln, addr: ln.Addr().String()}
+	g := &graphicsService{ln: ln, addr: ln.Addr().String(), reg: reg}
 	debug := os.Getenv("RCPUD_GFX_DEBUG") != ""
 	go func() {
 		for {
@@ -105,6 +106,10 @@ func (g *graphicsService) Launch(p9wlPath, command string) error {
 		if err := cmd.Wait(); err != nil {
 			log.Printf("[graphics] compositor exited: %v", err)
 		}
+		// The compositor's fids are gone with it; release the upstream files
+		// it held so the next one can open dev/mouse and dev/kbd.
+		g.reg.closeAll()
+		log.Printf("[graphics] compositor handles released")
 	}()
 	return nil
 }
@@ -124,6 +129,7 @@ func (g *graphicsService) Close() {
 	if g.ln != nil {
 		g.ln.Close()
 	}
+	g.reg.closeAll()
 }
 
 // debugRW logs the length and type of the first messages on a session, which

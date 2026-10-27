@@ -146,9 +146,9 @@ func TestGraphicsProxyCarriesRealP9WL(t *testing.T) {
 
 	user := "scott"
 	nsFS, nsRoot := newWritableFS(t, user)
-	addRemoteDevices(fake9.cl, nsFS, nsRoot, user)
+	reg := addRemoteDevices(fake9.cl, nsFS, nsRoot, user)
 
-	gfx, err := startGraphicsProxy(nsFS)
+	gfx, err := startGraphicsProxy(nsFS, reg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -397,8 +397,8 @@ func handleRcpu(conn net.Conn, domain string, mounts []mountSpec) {
 	// input files, serve them on loopback, and start the compositor. This runs
 	// before the FUSE mount so the shell sees the same devices.
 	if graphicsEnabled {
-		addRemoteDevices(cl, nsFS, nsRoot, authedUser)
-		if gfx, err := startGraphicsProxy(nsFS); err == nil {
+		reg := addRemoteDevices(cl, nsFS, nsRoot, authedUser)
+		if gfx, err := startGraphicsProxy(nsFS, reg); err == nil {
 			defer gfx.Close()
 			if err := gfx.Launch(p9wlPath, graphicsCmd); err != nil {
 				log.Printf("[graphics] %v", err)

@@ -1,4 +1,4 @@
-.PHONY: all rcpud tlssrv_o9 clean test install drawsrv execfs p9encode
+.PHONY: all rcpud tlssrv_o9 clean test install drawsrv execfs p9encode wlpattern
 
 DT=/home/scott/Repo/drawterm
 INCS=-I$(DT)/include -I$(DT)
@@ -23,6 +23,14 @@ tlssrv_o9: tlssrv_o9.c stubs_o9.c
 test: execfs
 	@echo "Running tests..."
 	go test -tags rcpud -count=1 ./cmd/rcpud/ ./internal/... ./pkg/...
+
+wlpattern:
+	@echo "Building wlpattern (Wayland test client)..."
+	@mkdir -p bin
+	wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml /tmp/xdg-shell-client.h
+	wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml /tmp/xdg-shell-protocol.c
+	cc -O2 -I/tmp -o bin/wlpattern util/wlpattern/wlpattern.c /tmp/xdg-shell-protocol.c \
+		$(shell pkg-config --cflags --libs wayland-client)
 
 p9encode:
 	@echo "Building p9encode..."

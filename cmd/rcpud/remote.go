@@ -22,14 +22,63 @@ import (
 // Children are looked up on demand, so devdraw's dynamic files (draw/new and
 // the per-client draw/<id>/data) work without special cases.
 
+// handleRegistry tracks the upstream files a proxy client has open so they can
+// be released when that client dies. 9P fids are only unique per connection,
+// so a per-file map alone cannot be cleaned up reliably; the graphics service
+// owns one registry and empties it when the compositor exits.
+type handleRegistry struct {
+	mu   sync.Mutex
+	open map[*client.File]struct{}
+}
+
+func newHandleRegistry() *handleRegistry {
+	return &handleRegistry{open: make(map[*client.File]struct{})}
+}
+
+func (r *handleRegistry) add(f *client.File) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.open[f] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *handleRegistry) remove(f *client.File) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.open, f)
+	r.mu.Unlock()
+}
+
+// closeAll releases every upstream handle. Used when a compositor exits.
+func (r *handleRegistry) closeAll() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	files := make([]*client.File, 0, len(r.open))
+	for f := range r.open {
+		files = append(files, f)
+	}
+	r.open = make(map[*client.File]struct{})
+	r.mu.Unlock()
+	for _, f := range files {
+		f.Close()
+	}
+}
+
 type remoteDir struct {
 	cl   *client.Client
 	fsys *fs.FS
 	path string
 	base string // session path, for diagnostics
+	reg  *handleRegistry
 }
 
-func newRemoteDir(cl *client.Client, fsys *fs.FS, remotePath, sessionName string) (*remoteDir, error) {
+func newRemoteDir(cl *client.Client, fsys *fs.FS, remotePath, sessionName string, reg *handleRegistry) (*remoteDir, error) {
 	st, err := cl.Stat(remotePath)
 	if err != nil {
 		return nil, err
@@ -37,7 +86,7 @@ func newRemoteDir(cl *client.Client, fsys *fs.FS, remotePath, sessionName string
 	if st.Mode&proto.DMDIR == 0 {
 		return nil, fmt.Errorf("%s is not a directory", remotePath)
 	}
-	return &remoteDir{cl: cl, fsys: fsys, path: remotePath, base: sessionName}, nil
+	return &remoteDir{cl: cl, fsys: fsys, path: remotePath, base: sessionName, reg: reg}, nil
 }
 
 func remoteQid(p string, dir bool) proto.Qid {
@@ -96,9 +145,9 @@ func (d *remoteDir) Children() map[string]fs.FSNode {
 		}
 		child := path.Join(d.path, name)
 		if st.Mode&proto.DMDIR != 0 {
-			out[name] = &remoteDir{cl: d.cl, fsys: d.fsys, path: child, base: d.base}
+			out[name] = &remoteDir{cl: d.cl, fsys: d.fsys, path: child, base: d.base, reg: d.reg}
 		} else {
-			out[name] = &remoteFile{cl: d.cl, fsys: d.fsys, path: child, stat: *st}
+			out[name] = &remoteFile{cl: d.cl, fsys: d.fsys, path: child, stat: *st, reg: d.reg}
 		}
 	}
 	return out
@@ -109,6 +158,7 @@ type remoteFile struct {
 	fsys *fs.FS
 	path string
 	stat proto.Stat
+	reg  *handleRegistry
 
 	mu    sync.Mutex
 	opens map[uint64]*client.File
@@ -138,6 +188,7 @@ func (f *remoteFile) Open(fid uint64, mode proto.Mode) error {
 	}
 	f.opens[fid] = file
 	f.mu.Unlock()
+	f.reg.add(file)
 	return nil
 }
 
@@ -158,6 +209,7 @@ func (f *remoteFile) file(fid uint64) (*client.File, error) {
 		}
 		f.opens[fid] = file
 		f.mu.Unlock()
+		f.reg.add(file)
 	}
 	return file, nil
 }
@@ -190,6 +242,7 @@ func (f *remoteFile) Close(fid uint64) error {
 	delete(f.opens, fid)
 	f.mu.Unlock()
 	if file != nil {
+		f.reg.remove(file)
 		return file.Close()
 	}
 	return nil
@@ -198,7 +251,8 @@ func (f *remoteFile) Close(fid uint64) error {
 // addRemoteDevices exposes the client's draw and input files at the session
 // root, which is where the display service expects them (it is written
 // against exportfs -r /dev).
-func addRemoteDevices(cl *client.Client, nsFS *fs.FS, nsRoot *fs.StaticDir, user string) {
+func addRemoteDevices(cl *client.Client, nsFS *fs.FS, nsRoot *fs.StaticDir, user string) *handleRegistry {
+	reg := newHandleRegistry()
 	for _, name := range []string{"draw", "kbd", "mouse", "snarf", "wctl", "winname"} {
 		// An rcpu client exports its whole namespace, so the device is
 		// dev/draw; a p9wl-style export of /dev puts it at draw. Accept both
@@ -217,13 +271,14 @@ func addRemoteDevices(cl *client.Client, nsFS *fs.FS, nsRoot *fs.StaticDir, user
 			continue
 		}
 		if st.Mode&proto.DMDIR != 0 {
-			d, err := newRemoteDir(cl, nsFS, remote, name)
+			d, err := newRemoteDir(cl, nsFS, remote, name, reg)
 			if err != nil {
 				continue
 			}
 			nsRoot.AddChild(d)
 			continue
 		}
-		nsRoot.AddChild(&remoteFile{cl: cl, fsys: nsFS, path: remote, stat: *st})
+		nsRoot.AddChild(&remoteFile{cl: cl, fsys: nsFS, path: remote, stat: *st, reg: reg})
 	}
+	return reg
 }
