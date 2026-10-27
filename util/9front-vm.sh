@@ -9,6 +9,7 @@
 # Usage:
 #   util/9front-vm.sh              # GTK window on $DISPLAY
 #   util/9front-vm.sh --vnc        # VNC on 127.0.0.1:5902, no window
+#   util/9front-vm.sh --console    # keyboard-only: stop at the console, no rio
 #   util/9front-vm.sh --image F    # use another disk image
 #   IMAGE=... VNC=127.0.0.1:5 util/9front-vm.sh --vnc
 #
@@ -23,11 +24,13 @@ set -eu
 IMAGE=${IMAGE:-$HOME/VMs/9front.raw}
 VNC=${VNC:-127.0.0.1:2}
 MODE=gtk
+RIO=1
 
 while [ $# -gt 0 ]; do
 	case $1 in
 	--vnc) MODE=vnc ;;
 	--gtk) MODE=gtk ;;
+	--console) RIO=0 ;;
 	--image) shift; IMAGE=$1 ;;
 	-h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) echo "9front-vm: unknown option $1" >&2; exit 2 ;;
@@ -86,10 +89,11 @@ trap cleanup EXIT
 
 # Drive the guest console: accept the boot arguments, log in, initialise the
 # framebuffer, and start rio.
-python3 - "$RUN/mon.sock" <<'PY'
+python3 - "$RUN/mon.sock" "$RIO" <<'PY'
 import socket, sys, time
 
 sock = sys.argv[1]
+want_rio = sys.argv[2] == "1"
 
 def connect():
     for _ in range(50):
@@ -128,16 +132,21 @@ type_text('aux/vga -l 1024x768x16'); key('ret'); time.sleep(3)
 type_text('screenrc'); key('ret'); time.sleep(2)
 key('ret')                      # accept screenrc's defaults if it asks
 time.sleep(1)
-type_text('rio -i rc'); key('ret'); time.sleep(2)
+if RIO:
+    type_text('rio -i rc'); key('ret'); time.sleep(2)
 s.close()
 PY
 
 echo
-echo "9front is up."
+if [ "$RIO" = 1 ]; then
+	echo "9front is up at a rio desktop."
+else
+	echo "9front is up at the console (no rio, no pointer needed)."
+fi
 case $MODE in
 gtk)
 	echo "  A QEMU window should have opened on $DISPLAY."
-	echo "  Log in as glenda inside it if the console is at a prompt."
+	echo "  The console is already logged in as glenda."
 	;;
 vnc)
 	echo "  Connect with one of:"
