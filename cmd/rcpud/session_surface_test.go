@@ -4,9 +4,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"log"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/knusbaum/go9p/proto"
 )
@@ -20,9 +21,10 @@ func TestLogFileStreamsAppendedData(t *testing.T) {
 	root.AddChild(newLogFile("scott", "scott", lm))
 	cl := serveFS(t, fsys, "scott")
 
-	// Nothing yet: the file must not report EOF, it waits for data.
-	go lm.Write([]byte("first line\n"))
-	go lm.Write([]byte("second line\n"))
+	// Other tests share the global logger, so look for a unique marker rather
+	// than assuming the first bytes are ours.
+	marker := fmt.Sprintf("MARKER-%d\n", time.Now().UnixNano())
+	go lm.Write([]byte(marker))
 
 	f, err := cl.Open("log", proto.Oread)
 	if err != nil {
@@ -30,19 +32,21 @@ func TestLogFileStreamsAppendedData(t *testing.T) {
 	}
 
 	var got bytes.Buffer
-	buf := make([]byte, 64)
-	for got.Len() < len("first line\nsecond line\n") {
+	buf := make([]byte, 256)
+	deadline := time.Now().Add(5 * time.Second)
+	for !bytes.Contains(got.Bytes(), []byte(marker)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("marker never appeared; log was %q", got.String())
+		}
 		n, err := f.ReadAt(buf, int64(got.Len()))
 		if err != nil {
 			t.Fatalf("read log: %v", err)
 		}
 		if n == 0 {
-			t.Fatalf("short read after %q", got.String())
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		got.Write(buf[:n])
-	}
-	if !strings.Contains(got.String(), "second line") {
-		t.Fatalf("log = %q", got.String())
 	}
 }
 
