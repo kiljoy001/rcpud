@@ -122,7 +122,13 @@ type_text('ip/ipconfig'); key('ret'); time.sleep(2)
 # 9front needs the real-mode emulator before aux/vga can program the VESA mode
 type_text('aux/realemu &'); key('ret'); time.sleep(1)
 type_text('aux/vga -l 1024x768x16'); key('ret'); time.sleep(3)
-# rio starts once #i has a framebuffer; no need to run it here.
+# aux/vga programs the mode but does not publish the draw device. screenrc
+# does the bind (and it needs no quoted arguments, which the monitor's
+# sendkey cannot type reliably).
+type_text('screenrc'); key('ret'); time.sleep(2)
+key('ret')                      # accept screenrc's defaults if it asks
+time.sleep(1)
+type_text('rio -i rc'); key('ret'); time.sleep(2)
 s.close()
 PY
 
