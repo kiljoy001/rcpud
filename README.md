@@ -283,6 +283,39 @@ drives the console for you because 9front needs `aux/realemu` running before
 `aux/vga` can program a VESA mode; without that, `#i` has no framebuffer and
 rio fails.
 
+### Driving the VM from an agent
+
+`util/9front-mcp/` is an MCP server around the same image. It gives an agent a
+text console on COM1 and control of rio windows, so the display side can be
+exercised without a mouse: windows are created with rio's `window(1)` helper
+and focused by writing `current` to their `wctl`.
+
+The VM's real console stays on VGA (rio needs it), and COM1 carries a second,
+independent shell. The pointer is injected through `/dev/mousein` with
+absolute coordinates. No change to `plan9.ini` or the guest is required.
+
+```sh
+cd util/9front-mcp
+python3 -m unittest -v test_server.py     # pure parts, no VM
+python3 test_client.py 'echo hello'       # smoke test against the VM
+```
+
+Register it in `~/.config/opencode/opencode.json`:
+
+```json
+"mcp": {
+  "9front-vm": {
+    "type": "local",
+    "command": ["/usr/bin/python3",
+                "/home/scott/Repo/rcpud/util/9front-mcp/server.py"],
+    "enabled": true
+  }
+}
+```
+
+See `util/9front-mcp/README.md` for the tool list, environment variables, and
+the reason the serial port is not the kernel console.
+
 ## Tests
 
 ```sh
