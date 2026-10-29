@@ -82,7 +82,7 @@ func (d *Device) Apply(cmds []byte) error {
 			src := d.images[srcID]
 			mask := d.images[maskID]
 			if dst == nil || src == nil || mask == nil {
-				return fmt.Errorf("p9wl: draw references an unallocated image")
+				return fmt.Errorf("p9wl: draw at %d references an unallocated image (dst=%d src=%d mask=%d)", i, dstID, srcID, maskID)
 			}
 			r := Rect{
 				int(int32(binary.LittleEndian.Uint32(b[13:]))),
@@ -92,7 +92,9 @@ func (d *Device) Apply(cmds []byte) error {
 			}
 			sx := int(int32(binary.LittleEndian.Uint32(b[29:])))
 			sy := int(int32(binary.LittleEndian.Uint32(b[33:])))
-			if err := composite(dst, src, mask, d.repl[srcID], d.repl[maskID], r, sx, sy); err != nil {
+			mx := int(int32(binary.LittleEndian.Uint32(b[37:])))
+			my := int(int32(binary.LittleEndian.Uint32(b[41:])))
+			if err := composite(dst, src, mask, d.repl[srcID], d.repl[maskID], r, sx, sy, mx, my); err != nil {
 				return err
 			}
 			i += 45
@@ -165,18 +167,19 @@ func putTile(img *Frame, raw []byte, r Rect, w, h int) error {
 
 // composite draws src through mask into dst. A pixel is written when the mask
 // alpha is non-zero, which is how the alpha-delta path works.
-func composite(dst, src, mask *Frame, srcRepl, maskRepl bool, r Rect, sx, sy int) error {
+func composite(dst, src, mask *Frame, srcRepl, maskRepl bool, r Rect, sx, sy, mx, my int) error {
 	for y := r.MinY; y < r.MaxY; y++ {
 		for x := r.MinX; x < r.MaxX; x++ {
-			mx, my := x-r.MinX+sx, y-r.MinY+sy
-			// A replicated image (a 1x1 colour or mask) applies everywhere.
+			// The source and mask have independent origins; a replicated
+			// image (a 1x1 colour or mask) applies everywhere.
+			smx, smy := x-r.MinX+mx, y-r.MinY+my
 			if maskRepl {
-				mx, my = 0, 0
+				smx, smy = 0, 0
 			}
-			if mx < 0 || my < 0 || mx >= mask.W || my >= mask.H {
-				return fmt.Errorf("p9wl: mask origin (%d,%d) outside %dx%d image", mx, my, mask.W, mask.H)
+			if smx < 0 || smy < 0 || smx >= mask.W || smy >= mask.H {
+				return fmt.Errorf("p9wl: mask origin (%d,%d) outside %dx%d image", smx, smy, mask.W, mask.H)
 			}
-			mi := (my*mask.W + mx) * 4
+			mi := (smy*mask.W + smx) * 4
 			if mask.Pix[mi+3] == 0 {
 				continue
 			}

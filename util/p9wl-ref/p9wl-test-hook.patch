@@ -1,0 +1,45 @@
+diff --git a/draw/draw.c b/draw/draw.c
+index 6405d78..88ff613 100644
+--- a/draw/draw.c
++++ b/draw/draw.c
+@@ -325,6 +325,7 @@ int init_draw(struct server *s) {
+     char init_str[256];
+     int rminx, rminy, rmaxx, rmaxy;
+     int actual_width, actual_height;
++    int n = 0;
+     
+     draw->p9 = p9;
+     draw->draw_fid = p9->next_fid++;
+@@ -340,6 +341,15 @@ int init_draw(struct server *s) {
+         return -1;
+     }
+     
++    const char *force = getenv("P9WL_CLIENT");
++    if(force != NULL){
++        /* Test hook: draw into an existing devdraw client instead of
++         * allocating a new window, which devdraw does not display. */
++        draw->client_id = atoi(force);
++        actual_width = atoi(getenv("P9WL_W") ? getenv("P9WL_W") : "768");
++        actual_height = atoi(getenv("P9WL_H") ? getenv("P9WL_H") : "576");
++        rminx = 0; rminy = 0; rmaxx = actual_width; rmaxy = actual_height;
++    } else {
+     /* Walk to /dev/draw/new */
+     wnames[0] = "new";
+     if (p9_walk(p9, draw->draw_fid, draw->drawnew_fid, 1, wnames) < 0) {
+@@ -355,7 +365,7 @@ int init_draw(struct server *s) {
+     
+     /* Read client ID and screen info */
+     uint8_t buf[256];
+-    int n = p9_read(p9, draw->drawnew_fid, 0, sizeof(buf) - 1, buf);
++    n = p9_read(p9, draw->drawnew_fid, 0, sizeof(buf) - 1, buf);
+     if (n < 12*12) {
+         wlr_log(WLR_ERROR, "draw/new read too short: got %d bytes", n);
+         return -1;
+@@ -388,6 +398,7 @@ int init_draw(struct server *s) {
+     if (draw->visible_height < MIN_ALIGNED_DIM) draw->visible_height = MIN_ALIGNED_DIM;
+     draw->width = TILE_ALIGN_UP(draw->visible_width);
+     draw->height = TILE_ALIGN_UP(draw->visible_height);
++    }
+     draw->win_minx = rminx + RIO_BORDER;
+     draw->win_miny = rminy + RIO_BORDER;
+     
